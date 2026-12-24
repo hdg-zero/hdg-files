@@ -131,6 +131,18 @@ impl Page {
         };
         content.append(&icon.overlay);
         content.append(&label);
+        // L'info-bulle ne répète le nom que s'il est coupé.
+        content.set_has_tooltip(true);
+        content.connect_query_tooltip(glib::clone!(
+            #[weak]
+            label,
+            #[upgrade_or]
+            false,
+            move |_, _, _, _, tooltip| {
+                tooltip.set_text(Some(&label.label()));
+                label.layout().is_ellipsized()
+            }
+        ));
         self.add_drag(&content, cell);
         cell.set_child(Some(&content));
 
@@ -159,7 +171,6 @@ impl Page {
                 }
                 item.with(|entry| {
                     label.set_label(&entry.name);
-                    content.set_tooltip_text(Some(&entry.name));
                     let cut = app::state().cut.borrow().iter().any(|u| *u == entry.file.uri());
                     set_class(&content, "cut", cut);
                     set_class(&content, "hidden-file", entry.hidden);

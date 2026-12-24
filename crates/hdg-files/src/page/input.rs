@@ -64,7 +64,11 @@ impl Page {
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
         let travel = Cell::new(0.0);
+        let weak = Rc::downgrade(self);
         scroll.connect_scroll(move |controller, _, dy| {
+            if let Some(page) = weak.upgrade() {
+                page.keep_top.set(false);
+            }
             if !controller.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
                 return glib::Propagation::Proceed;
             }
@@ -262,6 +266,24 @@ impl Page {
             source.set_icon(gdk::Paintable::NONE, 0, 0);
         });
         widget.add_controller(source);
+
+        // Sans cela, la sélection au rectangle démarre aussi et son cadre reste à l'écran.
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let set_rubberband = |page: &Weak<Self>, enabled| {
+            if let Some(page) = page.upgrade() {
+                page.grid.set_enable_rubberband(enabled);
+                page.list.set_enable_rubberband(enabled);
+            }
+        };
+        let weak = Rc::downgrade(self);
+        press.connect_pressed(glib::clone!(
+            #[strong]
+            weak,
+            move |_, _, _, _| set_rubberband(&weak, false)
+        ));
+        press.connect_end(move |_, _| set_rubberband(&weak, true));
+        widget.add_controller(press);
     }
 
     fn add_drop(self: &Rc<Self>, view: &gtk::Widget) {
@@ -355,12 +377,26 @@ fn view_shortcuts() -> gtk::ShortcutController {
 
 /// Affiche `model` au point donné, puis détruit la bulle une fois fermée.
 pub fn popup(parent: &gtk::Widget, model: &gio::Menu, x: f64, y: f64) {
+    // Une vue en liste ou en grille ne replace pas ses bulles quand leur taille change : le menu
+    // serait tronqué. On l'attache au premier ancêtre qui a un gestionnaire de disposition.
+    let mut host = parent.clone();
+    while host.layout_manager().is_none() {
+        let Some(up) = host.parent() else { break };
+        host = up;
+    }
+    let point = gtk::graphene::Point::new(x as f32, y as f32);
+    let point = parent.compute_point(&host, &point).unwrap_or(point);
+
     let menu = gtk::PopoverMenu::from_model(Some(model));
-    menu.set_parent(parent);
+    menu.set_parent(&host);
     menu.set_has_arrow(false);
     menu.set_halign(gtk::Align::Start);
-    menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    menu.connect_closed(|menu| {
+    menu.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1)));
+    let back = parent.downgrade();
+    menu.connect_closed(move |menu| {
+        if let Some(view) = back.upgrade() {
+            view.grab_focus();
+        }
         // L'action choisie s'exécute après la fermeture : on détache au tour suivant.
         let menu = menu.clone();
         glib::idle_add_local_once(move || menu.unparent());

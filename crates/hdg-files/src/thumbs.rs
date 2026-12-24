@@ -37,9 +37,12 @@ struct Queue {
     ready: Condvar,
 }
 
+/// Éléments en attente de leur vignette, par numéro de demande.
+type Waiting = Rc<RefCell<Vec<(u64, glib::WeakRef<FileItem>)>>>;
+
 pub struct Loader {
     queue: Arc<Queue>,
-    waiting: Rc<RefCell<Vec<(u64, glib::WeakRef<FileItem>)>>>,
+    waiting: Waiting,
     next: Cell<u64>,
 }
 
@@ -53,7 +56,7 @@ impl Loader {
             std::thread::spawn(move || work(&queue, &sender));
         }
 
-        let waiting: Rc<RefCell<Vec<(u64, glib::WeakRef<FileItem>)>>> = Rc::default();
+        let waiting: Waiting = Rc::default();
         let targets = Rc::clone(&waiting);
         glib::spawn_future_local(async move {
             let mut shown: VecDeque<glib::WeakRef<FileItem>> = VecDeque::new();

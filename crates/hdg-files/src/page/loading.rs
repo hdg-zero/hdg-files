@@ -101,6 +101,7 @@ impl Page {
         let cancel = gio::Cancellable::new();
         self.load.replace(cancel.clone());
         self.loading.set(true);
+        self.keep_top.set(true);
         self.changed.borrow_mut().clear();
 
         let (sender, receiver) = async_channel::unbounded();
@@ -176,7 +177,7 @@ impl Page {
             Ok(()) => {
                 self.update_visible_child();
                 self.update_pill();
-                self.apply_pending_select();
+                self.settle();
             }
             Err(Error::Cancelled) => {}
             Err(Error::NotMounted) => self.mount(),

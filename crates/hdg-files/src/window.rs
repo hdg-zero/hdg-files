@@ -23,6 +23,7 @@ const MAX_CLOSED: usize = 20;
 pub struct Window {
     pub widget: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
+    last_toast: RefCell<Option<adw::Toast>>,
     split: adw::OverlaySplitView,
     tabs: adw::TabView,
     pages: RefCell<Vec<(adw::TabPage, Rc<Page>)>>,
@@ -84,6 +85,7 @@ impl Window {
             .hexpand(true)
             .search_delay(0)
             .build();
+        search_entry.set_width_chars(6);
         let labels: Vec<&str> = Category::ALL.iter().map(|(_, l)| *l).collect();
         let search_category = gtk::DropDown::from_strings(&labels);
         let labels: Vec<&str> = DATES.iter().map(|(l, _)| *l).collect();
@@ -139,11 +141,8 @@ impl Window {
             "Précédent (Alt+Gauche)",
             "win.go-back",
         ));
-        header.pack_start(&icon_button(
-            "go-next-symbolic",
-            "Suivant (Alt+Droite)",
-            "win.go-forward",
-        ));
+        let forward = icon_button("go-next-symbolic", "Suivant (Alt+Droite)", "win.go-forward");
+        header.pack_start(&forward);
         header.pack_end(&view_button);
         header.pack_end(&search_toggle);
 
@@ -182,17 +181,26 @@ impl Window {
             .height_request(294)
             .build();
         // Tuile étroite dans Hyprland : la barre latérale passe par-dessus le contenu.
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            682.0,
-            adw::LengthUnit::Sp,
-        ));
-        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-        widget.add_breakpoint(narrow);
+        // Une seule règle s'applique à la fois : la plus étroite reprend donc les autres.
+        for (width, tiny) in [(682.0, false), (480.0, true)] {
+            let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                width,
+                adw::LengthUnit::Sp,
+            ));
+            narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+            narrow.add_setter(&forward, "visible", Some(&false.to_value()));
+            if tiny {
+                narrow.add_setter(&view_button, "visible", Some(&false.to_value()));
+                narrow.add_setter(&header, "decoration-layout", Some(&":close".to_value()));
+            }
+            widget.add_breakpoint(narrow);
+        }
 
         let window = Rc::new(Self {
             widget,
             toasts,
+            last_toast: RefCell::default(),
             split,
             tabs,
             pages: RefCell::default(),
@@ -296,6 +304,17 @@ impl Window {
             }
         ));
 
+        self.split.connect_collapsed_notify(glib::clone!(
+            #[strong]
+            weak,
+            move |split| {
+                if let Some(window) = weak.upgrade() {
+                    for (_, page) in window.pages.borrow().iter() {
+                        page.set_narrow(split.is_collapsed());
+                    }
+                }
+            }
+        ));
         self.split.connect_show_sidebar_notify(|split| {
             // En mode étroit la barre s'ouvre et se ferme à chaque usage : ce n'est pas un choix.
             if !split.is_collapsed() {
@@ -405,6 +424,7 @@ impl Window {
 
     /// Met à jour titre, chemin et boutons quand un onglet change d'emplacement.
     pub fn page_changed(self: &Rc<Self>, page: &Rc<Page>) {
+        page.set_narrow(self.split.is_collapsed());
         for (tab, other) in &*self.pages.borrow() {
             if Rc::ptr_eq(other, page) {
                 tab.set_title(&page.title());
@@ -465,7 +485,7 @@ impl Window {
     }
 
     pub fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).build());
+        self.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).build());
     }
 
     /// Message de fin d'opération, avec un bouton d'annulation.
@@ -474,6 +494,14 @@ impl Window {
         if undo {
             toast.set_button_label(Some("Annuler"));
             toast.set_action_name(Some("win.undo"));
+        }
+        self.add_toast(toast);
+    }
+
+    /// Un message chasse le précédent : une file d'attente afficherait des nouvelles périmées.
+    fn add_toast(&self, toast: adw::Toast) {
+        if let Some(old) = self.last_toast.replace(Some(toast.clone())) {
+            old.dismiss();
         }
         self.toasts.add_toast(toast);
     }

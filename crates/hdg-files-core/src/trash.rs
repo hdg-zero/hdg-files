@@ -311,7 +311,7 @@ mod tests {
 
         let mut listed = Vec::new();
         trash.list_into(&mut listed);
-        assert_eq!(listed, [item.clone()]);
+        assert_eq!(listed, std::slice::from_ref(&item));
 
         assert_eq!(restore(&item).unwrap(), path);
         assert_eq!(fs::read_to_string(&path).unwrap(), "x");

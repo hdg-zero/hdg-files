@@ -31,6 +31,9 @@ impl PathBar {
             .build();
         let entry = gtk::Entry::builder()
             .hexpand(true)
+            // Largeur naturelle : c'est elle qui étire la barre dans l'en-tête.
+            .width_chars(6)
+            .max_width_chars(88)
             .input_purpose(gtk::InputPurpose::Url)
             .input_hints(gtk::InputHints::NO_SPELLCHECK | gtk::InputHints::NO_EMOJI)
             .placeholder_text("Chemin ou adresse")
@@ -153,6 +156,8 @@ impl PathBar {
         let label = gtk::Label::builder()
             .label(&segment.title)
             .ellipsize(pango::EllipsizeMode::Middle)
+            // Une largeur minimale lisible : au-delà, la barre défile au lieu de tout abréger.
+            .width_chars(segment.title.chars().count().min(12) as i32)
             .max_width_chars(28)
             .build();
         content.append(&label);

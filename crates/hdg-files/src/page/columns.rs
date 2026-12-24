@@ -1,5 +1,6 @@
 //! Colonnes de la vue en liste.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -17,6 +18,9 @@ pub struct Columns {
     size: gtk::ColumnViewColumn,
     kind: gtk::ColumnViewColumn,
     modified: gtk::ColumnViewColumn,
+    /// Fenêtre étroite : seuls le nom et la taille restent.
+    narrow: Cell<bool>,
+    mixed: Cell<bool>,
 }
 
 impl Columns {
@@ -41,23 +45,36 @@ impl Columns {
             size: column("Taille", 120, true),
             kind: column("Type", 170, true),
             modified: column("Modifié", 170, true),
+            narrow: Cell::default(),
+            mixed: Cell::default(),
         }
     }
 
     /// Montre les colonnes utiles à l'emplacement.
     pub fn adapt(&self, location: &Location, searching: bool) {
-        let mixed = searching || !matches!(location, Location::Folder(_));
-        self.place.set_visible(mixed);
-        self.kind.set_visible(!mixed);
+        self.mixed.set(searching || !matches!(location, Location::Folder(_)));
+        self.update_visible();
         let trash = *location == Location::Trash && !searching;
         self.place.set_title(Some(if trash { "Emplacement d'origine" } else { "Emplacement" }));
         self.modified.set_title(Some(if trash { "Supprimé" } else { "Modifié" }));
     }
 
+    pub fn set_narrow(&self, narrow: bool) {
+        self.narrow.set(narrow);
+        self.update_visible();
+    }
+
+    fn update_visible(&self) {
+        let (wide, mixed) = (!self.narrow.get(), self.mixed.get());
+        self.place.set_visible(wide && mixed);
+        self.kind.set_visible(wide && !mixed);
+        self.modified.set_visible(wide);
+    }
+
     pub fn setup_factories(&self, page: &Rc<Page>) {
         self.size.set_factory(Some(&page.text_factory(
             &["dim-label", "numeric"],
-            1.0,
+            0.0,
             |page, item| {
                 let (is_dir, special) = item.with(|e| (e.is_dir(), e.kind != Kind::File));
                 if is_dir {

@@ -62,6 +62,7 @@ fn build(window: &Rc<Window>, entries: &[Entry]) -> adw::Dialog {
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .justify(gtk::Justification::Center)
         .selectable(true)
+        .focusable(false)
         .build();
     let top = gtk::Box::new(gtk::Orientation::Vertical, 4);
     top.append(&icon);

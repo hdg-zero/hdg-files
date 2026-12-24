@@ -279,11 +279,7 @@ pub fn trash(window: &Rc<Window>, files: Vec<gio::File>) {
         return;
     }
     let what = describe(&files);
-    let done = if files.len() == 1 {
-        format!("{what} mis à la corbeille")
-    } else {
-        format!("{what} mis à la corbeille")
-    };
+    let done = format!("{what} mis à la corbeille");
     let spec = Spec {
         title: format!("Mise à la corbeille de {what}"),
         label: format!("mise à la corbeille de {what}"),

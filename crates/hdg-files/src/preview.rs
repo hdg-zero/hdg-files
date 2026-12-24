@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
@@ -202,7 +202,7 @@ fn close() {
     }
 }
 
-fn read(path: &PathBuf, content_type: &str) -> Content {
+fn read(path: &Path, content_type: &str) -> Content {
     if content_type.starts_with("image/")
         && let Ok(image) = thumbnail::decode(path, MAX_IMAGE)
     {
@@ -212,7 +212,7 @@ fn read(path: &PathBuf, content_type: &str) -> Content {
 }
 
 /// Début du fichier s'il s'agit de texte, quel que soit le type déclaré.
-fn read_text(path: &PathBuf) -> Option<String> {
+fn read_text(path: &Path) -> Option<String> {
     let mut data = Vec::new();
     let file = fsutil::open_regular(&path.canonicalize().ok()?).ok()?;
     let truncated = file.metadata().ok()?.len() > MAX_TEXT;

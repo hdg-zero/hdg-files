@@ -328,7 +328,7 @@ pub fn connect_server(window: &Rc<Window>) {
         move |entry| {
             let text = entry.text();
             let supported = glib::Uri::peek_scheme(text.trim()).is_some_and(|scheme| {
-                gio::Vfs::default().supported_uri_schemes().iter().any(|s| *s == scheme)
+                gio::Vfs::default().supported_uri_schemes().contains(&scheme)
             });
             dialog.set_response_enabled("connect", supported);
         }

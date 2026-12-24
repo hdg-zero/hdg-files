@@ -59,6 +59,8 @@ pub struct Page {
 
     load: RefCell<gio::Cancellable>,
     loading: Cell<bool>,
+    /// Dossier tout juste ouvert, que l'utilisateur n'a pas encore fait défiler.
+    keep_top: Cell<bool>,
     /// Éléments à sélectionner dès qu'ils apparaissent.
     pending_select: RefCell<Vec<String>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
@@ -143,6 +145,7 @@ impl Page {
             query: RefCell::default(),
             load: RefCell::new(gio::Cancellable::new()),
             loading: Cell::new(false),
+            keep_top: Cell::new(false),
             pending_select: RefCell::default(),
             monitors: RefCell::default(),
             changed: RefCell::default(),
@@ -194,6 +197,16 @@ impl Page {
                 }
             }
         ));
+        let weak = Rc::downgrade(self);
+        self.sorted.connect_pending_notify(move |sorted| {
+            if sorted.pending() == 0
+                && let Some(page) = weak.upgrade()
+                && !page.loading.get()
+            {
+                page.settle();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.sorted.connect_items_changed(move |_, _, _, _| {
             if let Some(page) = weak.upgrade() {
                 page.update_visible_child();
@@ -358,12 +371,32 @@ impl Page {
         }
     }
 
+    /// Place la vue une fois le contenu lu et trié : sur la sélection attendue, sinon en haut.
+    /// Les lots insérés avant l'élément ancré auraient sinon fait descendre la vue.
+    fn settle(&self) {
+        if self.sorted.pending() > 0 {
+            return;
+        }
+        let top = self.keep_top.take() && self.pending_select.borrow().is_empty();
+        if top && self.sorted.n_items() > 0 {
+            match app::state().config.borrow().view {
+                View::Grid => self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None),
+                View::List => self.list.scroll_to(0, None, gtk::ListScrollFlags::NONE, None),
+            }
+        }
+        self.apply_pending_select();
+    }
+
     fn scroll_to(&self, position: u32) {
         let flags = gtk::ListScrollFlags::FOCUS;
         match app::state().config.borrow().view {
             View::Grid => self.grid.scroll_to(position, flags, None),
             View::List => self.list.scroll_to(position, None, flags, None),
         }
+    }
+
+    pub fn set_narrow(&self, narrow: bool) {
+        self.columns.set_narrow(narrow);
     }
 
     pub fn select_all(&self) {
@@ -399,7 +432,7 @@ impl Page {
     fn update_pill(&self) {
         let items = self.selected_items();
         let text = match &items[..] {
-            [] if self.is_searching() && !self.loading.get() => {
+            [] if self.is_searching() && self.sorted.n_items() > 0 => {
                 format::count(u64::from(self.sorted.n_items()), "résultat", "résultats")
             }
             [] => String::new(),

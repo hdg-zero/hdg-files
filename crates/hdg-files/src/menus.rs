@@ -8,18 +8,22 @@ use crate::location::Location;
 use crate::page::VIEW_KEYS;
 use crate::{app, clipboard, launch};
 
+/// Les raccourcis de la vue ne passent pas par GtkApplication : on les annonce ici.
+fn item(label: &str, action: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(label), Some(action));
+    let keys = if action == "win.open" {
+        Some("Return")
+    } else {
+        VIEW_KEYS.iter().find(|(_, a)| *a == action).map(|(keys, _)| *keys)
+    };
+    item.set_attribute_value("accel", keys.map(|k| k.to_variant()).as_ref());
+    item
+}
+
 fn section(menu: &gio::Menu, items: &[(&str, &str)]) {
     let part = gio::Menu::new();
     for (label, action) in items {
-        let item = gio::MenuItem::new(Some(label), Some(action));
-        // Les raccourcis de la vue ne passent pas par GtkApplication : on les annonce ici.
-        let keys = if *action == "win.open" {
-            Some("Return")
-        } else {
-            VIEW_KEYS.iter().find(|(_, a)| a == action).map(|(keys, _)| *keys)
-        };
-        item.set_attribute_value("accel", keys.map(|k| k.to_variant()).as_ref());
-        part.append_item(&item);
+        part.append_item(&item(label, action));
     }
     if part.n_items() > 0 {
         menu.append_section(None, &part);
@@ -48,7 +52,7 @@ pub fn selection(entries: &[Entry], location: &Location, searching: bool) -> gio
         let app = one.and_then(|e| gio::AppInfo::default_for_type(&e.content_type, false));
         let label = app.map_or_else(|| "Ouvrir".into(), |a| format!("Ouvrir avec {}", a.name()));
         let part = gio::Menu::new();
-        part.append(Some(&label), Some("win.open"));
+        part.append_item(&item(&label, "win.open"));
         if one.is_some() {
             part.append(Some("Ouvrir avec…"), Some("win.open-with"));
         }
