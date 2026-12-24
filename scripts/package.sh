@@ -17,6 +17,9 @@ cp packaging/arch/PKGBUILD "$work/build/"
 # Options supplémentaires pour makepkg, par exemple MAKEPKG_FLAGS=--nodeps.
 read -ra flags <<< "--noconfirm ${MAKEPKG_FLAGS:-}"
 
+# Format fixé ici : celui de makepkg.conf peut différer d'un poste à l'autre.
+export PKGEXT=.pkg.tar.zst
+
 # makepkg refuse root : un utilisateur jetable construit à sa place.
 if [[ "$(id -u)" -eq 0 ]]; then
     id builder &> /dev/null || useradd -m builder

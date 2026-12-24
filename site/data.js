@@ -83,7 +83,7 @@ const NODES = {
 const LINKS = [
   ["window", "page"], ["window", "jobs"], ["dbus", "window"], ["page", "listing"], ["page", "thumbs"], ["jobs", "ops"],
   ["jobs", "archive"], ["thumbs", "thumbnail"], ["ops", "trash"], ["listing", "kernel"], ["trash", "kernel"],
-  ["ops", "gvfs"], ["thumbnail", "bwrap"],
+  ["ops", "kernel"], ["ops", "gvfs"], ["thumbnail", "bwrap"],
 ];
 
 /** [touches ou commande, effet, vrai si c'est une commande à copier] */
