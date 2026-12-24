@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/hdg-files-core", "crates/hdg-files"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.92"
+repository = "https://github.com/hdg-zero/hdg-files"
+
+[workspace.dependencies]
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+async-channel = "2.5"
+clap = { version = "4.6", features = ["derive"] }
+gio = { version = "0.22", features = ["v2_80"] }
+glib = { version = "0.22", features = ["v2_80"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
+md-5 = "0.11"
+memchr = "2.8"
+percent-encoding = "2.3"
+png = "0.18"
+rustix = { version = "1.1", features = ["fs", "process"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.27"
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-normalization = "0.1"
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Le décodage d'images est inutilisable sans optimisation.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,34 @@
+[package]
+name = "hdg-files-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+description = "Moteur de hdg-files : opérations, annulation, corbeille, recherche, archives et vignettes, sans interface"
+
+[dependencies]
+gio.workspace = true
+glib.workspace = true
+ignore.workspace = true
+image.workspace = true
+md-5.workspace = true
+memchr.workspace = true
+percent-encoding.workspace = true
+png.workspace = true
+rustix.workspace = true
+serde.workspace = true
+toml.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "core"
+harness = false
