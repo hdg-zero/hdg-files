@@ -1,0 +1,187 @@
+<div align="center">
+
+<img src="packaging/arch/io.github.hdg_zero.Files.svg" alt="Logo hdg-files" width="96" />
+
+# hdg-files
+
+**Gestionnaire de fichiers pour Arch Linux et Hyprland**  
+*L'ergonomie de GNOME Fichiers, un moteur en Rust, et tout s'annule.*
+
+[![CI](https://img.shields.io/github/actions/workflow/status/hdg-zero/hdg-files/ci.yml?branch=main&style=flat-square&label=CI&labelColor=000000&color=8297a6)](https://github.com/hdg-zero/hdg-files/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/v/release/hdg-zero/hdg-files?style=flat-square&label=Version&labelColor=000000&color=8297a6)](https://github.com/hdg-zero/hdg-files/releases)
+![Arch Linux](https://img.shields.io/badge/Arch_Linux-x86__64-8297a6?style=flat-square&labelColor=000000&logo=arch-linux&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-2024-8297a6?style=flat-square&labelColor=000000&logo=rust&logoColor=white)
+![GTK](https://img.shields.io/badge/GTK-4-8297a6?style=flat-square&labelColor=000000&logo=gtk&logoColor=white)
+![Licence](https://img.shields.io/badge/Licence-MIT%20%2F%20Apache--2.0-8297a6?style=flat-square&labelColor=000000)
+
+**[Documentation interactive](https://hdg-zero.github.io/hdg-files/)** · [Installer](#installer) · [Remplacer Nautilus](#remplacer-nautilus) · [Utiliser](#utiliser) · [Fonctionnement](#fonctionnement) · [Développer](#développer)
+
+<img src="docs/images/grille.png" alt="Vue en grille d'un dossier de photos, avec onglets et barre latérale" width="900" />
+
+</div>
+
+## En bref
+
+| | |
+| :--- | :--- |
+| **Rien ne se perd** | Copies, déplacements, renommages, extractions, permissions et mises à la corbeille s'annulent et se rétablissent. Un fichier remplacé va à la corbeille. |
+| **Jamais de fichier à moitié copié** | Une copie n'apparaît sous son nom définitif qu'une fois complète. Un déplacement entre deux volumes ne supprime l'original qu'après écriture sur le disque. |
+| **Gros dossiers sans attente** | Affichage dès le premier lot, tri étalé, vues recyclées. Un dossier de 100 000 fichiers est lu en 0,7 s. |
+| **Recherche immédiate** | Commencez à taper. Par nom sans casse ni accents, par contenu, par type et par date, sur tous les cœurs. |
+| **Vignettes isolées** | Images décodées en Rust ; vidéos et PDF traités dans `bubblewrap`, sans réseau ni accès au dossier personnel. |
+| **Fait pour Hyprland** | Thème « Verre noir » de [hdg-hyprland](https://github.com/hdg-zero/hdg-hyprland), tuiles étroites prises en charge, tout au clavier. |
+
+## Installer
+
+### Paquet Arch (recommandé)
+
+Téléchargez le paquet de la dernière [version](https://github.com/hdg-zero/hdg-files/releases), puis :
+
+```bash
+sudo pacman -U hdg-files-*-x86_64.pkg.tar.zst
+```
+
+L'origine du fichier se vérifie avec `gh attestation verify <fichier> --repo hdg-zero/hdg-files`.
+
+| Paquet optionnel | Ce qu'il apporte |
+| :--- | :--- |
+| `bubblewrap` et `ffmpegthumbnailer` | Vignettes des vidéos |
+| `gvfs-smb`, `gvfs-mtp`, `gvfs-gphoto2` | Partages Windows, téléphones, appareils photo |
+| `inter-font`, `ttf-jetbrains-mono-nerd` | Polices du thème « Verre noir » |
+| [`hdg-disk`](https://github.com/hdg-zero/hdg-disk) | « Analyser avec hdg-disk » dans le menu d'un dossier |
+
+### Sans pacman
+
+```bash
+tar -xzf hdg-files-*-x86_64-linux.tar.gz
+cd hdg-files-*/
+./install.sh               # dans ~/.local ; --uninstall pour retirer
+```
+
+### Depuis les sources
+
+```bash
+sudo pacman -S --needed git rust gtk4 libadwaita gvfs libarchive
+git clone https://github.com/hdg-zero/hdg-files.git
+cd hdg-files
+cargo build --release --locked
+scripts/install.sh
+```
+
+## Remplacer Nautilus
+
+```bash
+hdg-files --set-default
+```
+
+Les dossiers s'ouvrent alors avec hdg-files, et « Afficher dans le dossier » des navigateurs aussi. Tout s'écrit dans votre dossier personnel ; Nautilus reste installé et intact.
+
+Dans [hdg-hyprland](https://github.com/hdg-zero/hdg-hyprland), changez la valeur dans `~/.config/hypr/programs.lua` pour que <kbd>Super</kbd>+<kbd>E</kbd> ouvre hdg-files :
+
+```lua
+file_manager = "hdg-files -w"
+```
+
+<details>
+<summary>Revenir à Nautilus</summary>
+
+```bash
+xdg-mime default org.gnome.Nautilus.desktop inode/directory
+rm ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
+```
+
+</details>
+
+## Utiliser
+
+| Touches | Effet | Touches | Effet |
+| :--- | :--- | :--- | :--- |
+| *frappe directe* | Rechercher | <kbd>Espace</kbd> | Aperçu |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd>, <kbd>/</kbd> ou <kbd>~</kbd> | Saisir un chemin | <kbd>F2</kbd> | Renommer, par lot si plusieurs éléments |
+| <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> | Précédent, suivant, parent | <kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>Z</kbd> | Annuler, rétablir |
+| <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>T</kbd> | Nouvel onglet, rouvrir | <kbd>Suppr</kbd>, <kbd>Maj</kbd>+<kbd>Suppr</kbd> | Corbeille, suppression définitive |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd>, <kbd>Ctrl</kbd>+<kbd>2</kbd> | Liste, grille | <kbd>Alt</kbd>+<kbd>Entrée</kbd> | Propriétés |
+| <kbd>Ctrl</kbd>+<kbd>H</kbd> | Fichiers cachés | <kbd>F4</kbd> | Terminal dans le dossier |
+
+<kbd>F1</kbd> affiche la liste complète, qui se filtre aussi dans la [documentation interactive](https://hdg-zero.github.io/hdg-files/#raccourcis).
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/liste.png" alt="Vue en liste et menu contextuel" /><br><sub>Liste et menu contextuel</sub></td>
+<td width="50%"><img src="docs/images/conflit.png" alt="Dialogue de conflit : les deux éléments sont comparés" /><br><sub>Conflit : l'ancien fichier ira à la corbeille</sub></td>
+</tr>
+<tr>
+<td><img src="docs/images/lot.png" alt="Renommage par lot avec aperçu des noms" /><br><sub>Renommage par lot, avec aperçu</sub></td>
+<td><img src="docs/images/recherche.png" alt="Recherche dans un dossier" /><br><sub>Recherche dans les sous-dossiers</sub></td>
+</tr>
+</table>
+
+```text
+hdg-files [OPTIONS] [EMPLACEMENT]...
+
+  -w, --new-window   Ouvre toujours une nouvelle fenêtre
+  -s, --select       Ouvre le dossier parent et sélectionne l'élément
+  -q, --quit         Ferme toutes les fenêtres
+      --set-default  Définit hdg-files comme gestionnaire par défaut
+```
+
+Un emplacement est un chemin ou une adresse : `smb://serveur/partage`, `sftp://hôte`, `trash:///`, `recent:///`. Les préférences (<kbd>Ctrl</kbd>+<kbd>,</kbd>) sont dans `~/.config/hdg-files/config.toml`. `HDG_FILES_LOG=debug` détaille le journal.
+
+## Fonctionnement
+
+```mermaid
+flowchart LR
+    subgraph GUI["hdg-files · GTK 4, libadwaita"]
+        W[Fenêtre et onglets] --> P[Page<br>grille ou liste]
+        W --> J[Travaux<br>progression, conflits, annulation]
+    end
+    subgraph CORE["hdg-files-core · sans interface"]
+        L[Lecture par lots]
+        S[Recherche parallèle]
+        O[Opérations et journal]
+        T[Corbeille FreeDesktop]
+        V[Vignettes]
+        A[Archives]
+    end
+    P --> L & S & V
+    J --> O & A
+    O --> T
+    O -- reflink, copy_file_range --> K[(Noyau Linux)]
+    O -- smb, sftp, mtp --> G[GVfs]
+    V -- vidéos, PDF --> B[bubblewrap]
+    A --> C[bsdtar]
+```
+
+Le détail, avec les garanties de chaque opération et leurs limites, est dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Limites actuelles
+
+- Interface en français uniquement.
+- Archives chiffrées non prises en charge.
+- La fenêtre « Ouvrir un fichier » des autres applications reste celle du portail installé (`xdg-desktop-portal-gtk`).
+- L'annulation est conservée tant que l'application tourne, pas d'une session à l'autre.
+- Une suppression définitive et le vidage de la corbeille ne s'annulent pas ; une confirmation est demandée.
+
+## Développer
+
+```bash
+cargo run -p hdg-files                                   # lancer
+cargo test --workspace                                   # tests
+cargo clippy --workspace --all-targets -- -D warnings    # analyse
+cargo bench -p hdg-files-core                            # mesures du moteur
+scripts/demo-home.sh /tmp/demo                           # dossier de démonstration
+scripts/package.sh dist                                  # paquet Arch et archive portable
+```
+
+| Vérification | Quand elle s'exécute |
+| :--- | :--- |
+| [CI](.github/workflows/ci.yml) : format, Clippy, tests, scripts, intégration au bureau | PR et `main`, sauf documentation seule |
+| [Audit](.github/workflows/audit.yml) : vulnérabilités, licences, provenance | Dépendances modifiées, et chaque lundi |
+| [Paquet](.github/workflows/package.yml) : construction sur Arch | Empaquetage modifié, et chaque version |
+| [Site](.github/workflows/site.yml) : GitHub Pages | `site/` modifié |
+
+**Publier une version** : mettre à jour `Cargo.toml`, `PKGBUILD` et `CHANGELOG.md` (contrôlés par `scripts/check-version.sh`), puis pousser le tag `vX.Y.Z`. La release contient le paquet, l'archive portable, les empreintes SHA-256 et une attestation de provenance.
+
+## Licence
+
+Au choix : [MIT](LICENSE-MIT) ou [Apache 2.0](LICENSE-APACHE). Historique : [CHANGELOG.md](CHANGELOG.md).

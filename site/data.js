@@ -1,0 +1,128 @@
+"use strict";
+
+// Contenu de la documentation interactive. L'affichage est dans app.js.
+
+const FOLDERS = { docs: "Documents", save: "Sauvegarde", trash: "Corbeille" };
+
+const FILES = [
+  { name: "Budget.csv", folder: "docs", note: "12 Kio" },
+  { name: "Photo.jpg", folder: "docs", note: "2,1 Mio" },
+  { name: "Rapport.odt", folder: "docs", note: "48 Kio, aujourd’hui" },
+  { name: "Rapport.odt", folder: "save", note: "41 Kio, la semaine dernière" },
+];
+
+/** État du disque : ok = complet, wait = en cours, none = absent. */
+const COPIES = [
+  {
+    name: "Copie",
+    steps: [
+      { name: "Vérifier", text: "L’espace libre est comparé à la taille totale, et le nom d’arrivée est contrôlé.", cut: "Rien n’a changé.",
+        disk: [["Documents/film.mkv", "ok", "Complet"], ["Sauvegarde/film.mkv", "none", "Absent"]] },
+      { name: "Écrire", text: "Les données vont dans un fichier caché au nom temporaire. Sur btrfs ou XFS, un reflink rend cette étape instantanée. Sinon, le noyau copie lui-même et les trous des fichiers creux sont conservés.", cut: "Un fichier caché « .hdg-files-….part » peut rester. Rien ne laisse croire que la copie est faite.",
+        disk: [["Documents/film.mkv", "ok", "Complet"], ["Sauvegarde/.hdg-files-….part", "wait", "En cours"], ["Sauvegarde/film.mkv", "none", "Absent"]] },
+      { name: "Nommer", text: "Le fichier complet prend son nom d’un seul coup, avec RENAME_NOREPLACE : si un autre programme a créé ce nom entre-temps, l’opération échoue au lieu de l’écraser.", cut: "La copie est visible, ou absente. Jamais à moitié.",
+        disk: [["Documents/film.mkv", "ok", "Complet"], ["Sauvegarde/film.mkv", "ok", "Complet"]] },
+    ],
+  },
+  {
+    name: "Déplacement vers une clé USB",
+    steps: [
+      { name: "Écrire", text: "Deux volumes différents : un renommage est impossible, il faut copier. Les données vont d’abord dans un fichier temporaire de la clé.", cut: "L’original est intact.",
+        disk: [["Documents/film.mkv", "ok", "Complet"], ["Clé/.hdg-files-….part", "wait", "En cours"]] },
+      { name: "Synchroniser", text: "hdg-files attend que la clé confirme l’écriture (fsync). Sans cela, les données pourraient n’être encore qu’en mémoire.", cut: "L’original est intact.",
+        disk: [["Documents/film.mkv", "ok", "Complet"], ["Clé/.hdg-files-….part", "ok", "Complet, écrit"]] },
+      { name: "Nommer", text: "Le fichier prend son nom définitif sur la clé.", cut: "Deux exemplaires complets existent.",
+        disk: [["Documents/film.mkv", "ok", "Complet"], ["Clé/film.mkv", "ok", "Complet, écrit"]] },
+      { name: "Supprimer", text: "L’original n’est supprimé qu’à ce moment. Si un seul fichier d’un dossier a échoué, l’original du dossier est conservé en entier.", cut: "Le fichier est sur la clé.",
+        disk: [["Documents/film.mkv", "none", "Supprimé"], ["Clé/film.mkv", "ok", "Complet, écrit"]] },
+    ],
+  },
+  {
+    name: "Remplacement",
+    steps: [
+      { name: "Écrire", text: "Vous avez répondu « Remplacer ». L’ancien fichier ne bouge pas tant que le nouveau n’est pas complet.", cut: "L’ancien fichier est toujours en place.",
+        disk: [["Sauvegarde/Rapport.odt", "ok", "Ancien, complet"], ["Sauvegarde/.hdg-files-….part", "wait", "En cours"]] },
+      { name: "Écarter", text: "L’ancien fichier part à la corbeille. Il n’est pas supprimé.", cut: "L’ancien fichier est dans la corbeille, le nouveau sous son nom temporaire.",
+        disk: [["Corbeille/Rapport.odt", "ok", "Ancien, complet"], ["Sauvegarde/.hdg-files-….part", "ok", "Nouveau, complet"]] },
+      { name: "Nommer", text: "Le nouveau fichier prend la place. Ctrl+Z remet l’ancien.", cut: "Les deux versions existent.",
+        disk: [["Corbeille/Rapport.odt", "ok", "Ancien, complet"], ["Sauvegarde/Rapport.odt", "ok", "Nouveau, complet"]] },
+    ],
+  },
+];
+
+const PHOTOS = [
+  ["Aube sur la crête.jpg", "2026-07-02"],
+  ["Brume.jpg", "2026-07-03"],
+  ["Crépuscule.jpg", "2026-07-03"],
+  ["Dunes.jpg", "2026-07-05"],
+  ["Sauvegarde photos.tar.gz", "2026-07-09"],
+];
+
+const ZONES = [
+  { label: "hdg-files : interface, thread principal", y: 10, h: 172 },
+  { label: "hdg-files-core : moteur, threads de travail", y: 196, h: 156 },
+  { label: "Système", y: 366, h: 98 },
+];
+
+const NODES = {
+  window: { x: 30, y: 42, w: 200, label: "Fenêtre", sub: "onglets, chemin, lieux", src: "crates/hdg-files/src/window.rs", text: "Assemble les onglets, la barre de chemin, la barre latérale et la recherche. S’adapte aux tuiles étroites de Hyprland." },
+  dbus: { x: 490, y: 42, w: 200, label: "D-Bus", sub: "FileManager1", src: "crates/hdg-files/src/dbus.rs", text: "Reçoit « Afficher dans le dossier » des navigateurs et des autres applications, et démarre hdg-files à la demande." },
+  page: { x: 30, y: 114, w: 200, label: "Page", sub: "grille et liste", src: "crates/hdg-files/src/page/", text: "Garde le contenu d’un onglet. Seuls les éléments visibles ont un widget : un dossier de 100 000 fichiers en crée quelques dizaines." },
+  jobs: { x: 260, y: 114, w: 200, label: "Travaux", sub: "progression, annulation", src: "crates/hdg-files/src/jobs.rs", text: "Lance chaque opération dans un thread, affiche sa progression, pose les questions de conflit et garde les 100 derniers journaux pour annuler et rétablir." },
+  thumbs: { x: 490, y: 114, w: 200, label: "File des vignettes", sub: "éléments visibles d’abord", src: "crates/hdg-files/src/thumbs.rs", text: "Ne demande que les vignettes des éléments à l’écran, les plus récents d’abord." },
+  listing: { x: 30, y: 222, w: 200, label: "Lecture et recherche", sub: "par lots, en parallèle", src: "crates/hdg-files-core/src/listing.rs, search.rs", text: "Envoie les 200 premiers éléments aussitôt lus, puis le reste par lots. La recherche parcourt les sous-dossiers sur plusieurs cœurs." },
+  ops: { x: 260, y: 222, w: 200, label: "Opérations", sub: "copie sûre et journal", src: "crates/hdg-files-core/src/ops/", text: "Copie sous un nom temporaire, renomme sans écraser, et rend la liste exacte de ce qui a changé. Cette liste s’inverse." },
+  thumbnail: { x: 490, y: 222, w: 200, label: "Vignettes", sub: "décodeurs Rust", src: "crates/hdg-files-core/src/thumbnail.rs", text: "Décode les images en Rust, avec une limite de mémoire. Le cache est celui du bureau." },
+  trash: { x: 145, y: 286, w: 200, label: "Corbeille", sub: "norme FreeDesktop", src: "crates/hdg-files-core/src/trash.rs", text: "Écrit la corbeille directement, pour savoir exactement quel élément restaurer lors d’une annulation." },
+  archive: { x: 375, y: 286, w: 200, label: "Archives", sub: "zip, tar, 7z, iso…", src: "crates/hdg-files-core/src/archive.rs", text: "Pilote bsdtar dans un processus séparé. L’extraction se fait dans un nouveau dossier, jamais par-dessus vos fichiers." },
+  kernel: { x: 30, y: 394, w: 200, label: "Noyau Linux", sub: "reflink, renameat2, inotify", src: "crates/hdg-files-core/src/fsutil.rs", text: "Les copies restent dans le noyau quand le système de fichiers le permet, et inotify signale les changements." },
+  gvfs: { x: 260, y: 394, w: 200, label: "GVfs", sub: "smb, sftp, mtp", src: "bibliothèque GIO", text: "Donne accès aux partages réseau et aux téléphones, avec les montages communs à tout le bureau." },
+  bwrap: { x: 490, y: 394, w: 200, label: "bubblewrap", sub: "vidéos et PDF", src: "crates/hdg-files-core/src/thumbnail.rs", text: "Enferme les programmes de vignettes : pas de réseau, pas de dossier personnel, 20 secondes au plus. Sans bubblewrap, ils ne sont pas lancés." },
+};
+
+const LINKS = [
+  ["window", "page"], ["window", "jobs"], ["dbus", "window"], ["page", "listing"], ["page", "thumbs"], ["jobs", "ops"],
+  ["jobs", "archive"], ["thumbs", "thumbnail"], ["ops", "trash"], ["listing", "kernel"], ["trash", "kernel"],
+  ["ops", "gvfs"], ["thumbnail", "bwrap"],
+];
+
+/** [touches ou commande, effet, vrai si c'est une commande à copier] */
+const COMMANDS = [
+  ["Frappe directe", "Rechercher dans le dossier et ses sous-dossiers"],
+  ["Ctrl+F", "Rechercher, avec filtres de type, de date et de contenu"],
+  ["Ctrl+L", "Saisir un chemin ou une adresse ; Tab complète"],
+  ["/ ou ~", "Saisir un chemin depuis la racine ou le dossier personnel"],
+  ["Alt+← / Alt+→", "Précédent, suivant"],
+  ["Alt+↑ ou Retour arrière", "Dossier parent"],
+  ["Alt+Origine", "Dossier personnel"],
+  ["Entrée", "Ouvrir"],
+  ["Ctrl+Entrée", "Ouvrir dans un nouvel onglet"],
+  ["Espace", "Aperçu ; les flèches passent au fichier suivant"],
+  ["F2", "Renommer, par lot si plusieurs éléments"],
+  ["Ctrl+C / Ctrl+X / Ctrl+V", "Copier, couper, coller"],
+  ["Ctrl+Z / Ctrl+Maj+Z", "Annuler, rétablir"],
+  ["Ctrl+M", "Créer un lien"],
+  ["Ctrl+Maj+N", "Nouveau dossier"],
+  ["Suppr", "Mettre à la corbeille"],
+  ["Maj+Suppr", "Supprimer définitivement, après confirmation"],
+  ["Alt+Entrée", "Propriétés et permissions"],
+  ["Ctrl+A / Ctrl+Maj+I", "Tout sélectionner, inverser la sélection"],
+  ["Ctrl+T / Ctrl+W", "Ouvrir, fermer un onglet"],
+  ["Ctrl+Maj+T", "Rouvrir l’onglet fermé"],
+  ["Alt+1 … Alt+9", "Aller à un onglet"],
+  ["Ctrl+N", "Nouvelle fenêtre"],
+  ["Ctrl+1 / Ctrl+2", "Liste, grille"],
+  ["Ctrl++ / Ctrl+- / Ctrl+0", "Zoom"],
+  ["Ctrl+H", "Fichiers cachés"],
+  ["Ctrl+D", "Ajouter le dossier aux signets"],
+  ["F4", "Terminal dans le dossier"],
+  ["F5", "Actualiser"],
+  ["F9", "Barre latérale"],
+  ["Ctrl+,", "Préférences"],
+  ["F1", "Aide des raccourcis"],
+  ["hdg-files --set-default", "Remplacer Nautilus comme gestionnaire par défaut", true],
+  ["hdg-files -w ~/Images", "Ouvrir un dossier dans une nouvelle fenêtre", true],
+  ["hdg-files -s ~/Images/photo.jpg", "Ouvrir le dossier et sélectionner le fichier", true],
+  ["hdg-files smb://serveur/partage", "Ouvrir un partage Windows (gvfs-smb)", true],
+  ["hdg-files -q", "Fermer toutes les fenêtres", true],
+];

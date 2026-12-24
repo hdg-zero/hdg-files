@@ -40,12 +40,13 @@ pub fn show(window: &Rc<Window>, page: &Rc<Page>, selection: &[FileItem]) {
         .title("Méthode")
         .model(&gtk::StringList::new(&["Modèle", "Rechercher et remplacer", "Casse"]))
         .build();
-    let pattern = adw::EntryRow::builder().title("Modèle").text("{nom}").build();
+    let pattern =
+        adw::EntryRow::builder().activates_default(true).title("Modèle").text("{nom}").build();
     let start = adw::SpinRow::with_range(0.0, 1_000_000.0, 1.0);
     start.set_title("Premier numéro");
     start.set_value(1.0);
-    let find = adw::EntryRow::builder().title("Rechercher").build();
-    let with = adw::EntryRow::builder().title("Remplacer par").build();
+    let find = adw::EntryRow::builder().activates_default(true).title("Rechercher").build();
+    let with = adw::EntryRow::builder().activates_default(true).title("Remplacer par").build();
     let case = adw::ComboRow::builder()
         .title("Transformer en")
         .model(&gtk::StringList::new(&["minuscules", "MAJUSCULES", "Majuscule À Chaque Mot"]))
@@ -175,6 +176,7 @@ pub fn show(window: &Rc<Window>, page: &Rc<Page>, selection: &[FileItem]) {
     update();
 
     let weak = Rc::downgrade(window);
+    dialog.set_default_widget(Some(&accept));
     accept.connect_clicked(glib::clone!(
         #[weak]
         dialog,

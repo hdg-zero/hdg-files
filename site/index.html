@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hdg-files, documentation interactive</title>
+<meta name="description" content="Gestionnaire de fichiers pour Arch Linux et Hyprland : annulation, copie sûre, renommage par lot, architecture et raccourcis, à manipuler.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="data.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#haut"><img src="logo.svg" alt="" width="28" height="28"> hdg-files</a>
+  <nav aria-label="Sections">
+    <a href="#annuler">Annuler</a>
+    <a href="#copie">Copie sûre</a>
+    <a href="#lot">Renommer</a>
+    <a href="#architecture">Architecture</a>
+    <a href="#raccourcis">Raccourcis</a>
+    <a href="https://github.com/hdg-zero/hdg-files">GitHub</a>
+  </nav>
+</header>
+
+<main id="haut">
+  <section class="hero">
+    <h1>Un gestionnaire de fichiers où tout s’annule</h1>
+    <p>hdg-files reprend l’ergonomie de GNOME Fichiers sur Arch Linux et Hyprland, avec un moteur en Rust qui ne laisse ni fichier tronqué, ni fichier écrasé. Les démonstrations de cette page se manipulent.</p>
+    <div class="install">
+      <code id="install-cmd">sudo pacman -U hdg-files-*-x86_64.pkg.tar.zst</code>
+      <button type="button" data-copy="install-cmd">Copier</button>
+      <a class="button" href="https://github.com/hdg-zero/hdg-files/releases/latest">Télécharger le paquet</a>
+    </div>
+    <img src="grille.png" width="1080" height="680" alt="Fenêtre de hdg-files : un dossier de photos en grille, deux onglets et la barre latérale">
+    <noscript><p class="note">Les démonstrations demandent JavaScript. Le même contenu existe en texte dans <a href="https://github.com/hdg-zero/hdg-files/blob/main/docs/ARCHITECTURE.md">ARCHITECTURE.md</a>.</p></noscript>
+  </section>
+
+  <section id="annuler">
+    <h2>Copier, remplacer, puis revenir en arrière</h2>
+    <p>Choisissez un fichier et agissez dessus. Copiez « Rapport.odt » vers Sauvegarde pour provoquer un conflit. Le journal montre ce que l’application retient, et ce qu’une annulation inverse.</p>
+    <div class="toolbar" role="toolbar" aria-label="Actions">
+      <button type="button" id="sb-copy">Copier vers…</button>
+      <button type="button" id="sb-move">Déplacer vers…</button>
+      <button type="button" id="sb-rename">Renommer</button>
+      <button type="button" id="sb-trash">Corbeille</button>
+      <span class="gap"></span>
+      <button type="button" id="sb-undo">Annuler</button>
+      <button type="button" id="sb-redo">Rétablir</button>
+      <button type="button" id="sb-reset">Recommencer</button>
+    </div>
+    <div class="folders" id="sb-folders"></div>
+    <div class="split">
+      <div class="panel" id="sb-panel" aria-live="polite"></div>
+      <div class="panel"><h3>Journal</h3><ol class="journal" id="sb-journal"></ol></div>
+    </div>
+  </section>
+
+  <section id="copie">
+    <h2>Que reste-t-il si tout s’arrête ?</h2>
+    <p>Avancez dans une opération et regardez l’état du disque à chaque étape. À aucun moment un fichier incomplet ne porte un nom définitif, et il reste toujours un exemplaire entier.</p>
+    <div class="chips" id="cp-cases" role="group" aria-label="Opération"></div>
+    <ol class="steps" id="cp-steps"></ol>
+    <div class="split">
+      <div class="panel" aria-live="polite"><h3 id="cp-title"></h3><p id="cp-text"></p><h3>Si le courant est coupé ici</h3><p id="cp-cut"></p></div>
+      <div class="panel"><table class="disk"><thead><tr><th scope="col">Fichier sur le disque</th><th scope="col">État</th></tr></thead><tbody id="cp-disk"></tbody></table></div>
+    </div>
+    <div class="pager">
+      <button type="button" id="cp-prev">Précédent</button>
+      <button type="button" id="cp-next" class="primary">Suivant</button>
+    </div>
+  </section>
+
+  <section id="lot">
+    <h2>Essayer le renommage par lot</h2>
+    <p>Dans l’application, sélectionnez plusieurs éléments et appuyez sur F2. Les marqueurs sont <code>{nom}</code>, <code>{n}</code>, <code>{nn}</code>, <code>{nnn}</code> et <code>{date}</code>. L’extension est conservée.</p>
+    <div class="fields">
+      <label>Modèle <input id="rn-pattern" value="Vacances {nn}" autocomplete="off" spellcheck="false"></label>
+      <label>Premier numéro <input id="rn-start" type="number" value="1" min="0" max="99999"></label>
+    </div>
+    <div class="panel"><ul class="names" id="rn-names"></ul></div>
+    <p class="status" id="rn-status" aria-live="polite"></p>
+  </section>
+
+  <section id="architecture">
+    <h2>Comprendre l’architecture</h2>
+    <p>Cliquez sur un composant pour voir son rôle et ses échanges. L’interface ne lit ni n’écrit jamais de dossier elle-même : elle délègue au moteur, dans d’autres threads.</p>
+    <div class="split arch">
+      <div class="scroll"><svg id="ar" viewBox="0 0 720 470" role="group" aria-label="Schéma des composants"></svg></div>
+      <div class="panel" id="ar-panel" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section id="raccourcis">
+    <h2>Trouver un raccourci ou une commande</h2>
+    <label class="search">Filtrer <input id="cm-filter" type="search" placeholder="onglet, corbeille, nautilus" autocomplete="off"></label>
+    <ul class="commands" id="cm-list"></ul>
+    <p class="status" id="cm-status" aria-live="polite"></p>
+  </section>
+</main>
+
+<footer>
+  <p>Sources et historique : <a href="https://github.com/hdg-zero/hdg-files">dépôt</a>, <a href="https://github.com/hdg-zero/hdg-files/blob/main/CHANGELOG.md">journal des versions</a>, <a href="https://github.com/hdg-zero/hdg-files/blob/main/docs/ARCHITECTURE.md">architecture détaillée</a>.</p>
+</footer>
+</body>
+</html>

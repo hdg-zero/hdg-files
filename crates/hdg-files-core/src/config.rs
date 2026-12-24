@@ -45,7 +45,7 @@ pub enum Thumbnails {
     Never,
 }
 
-/// Une valeur absente ou inconnue reprend son défaut : un ancien fichier reste lisible.
+/// Une valeur absente reprend son défaut : un ancien fichier reste lisible.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
