@@ -1,0 +1,36 @@
+/* Structure commune aux deux thèmes. */
+
+.files-grid { padding: 12px; }
+.files-grid > child { padding: 0; margin: 3px; border-radius: 12px; }
+.grid-cell { padding: 10px 6px 8px; }
+.grid-cell label { font-size: 0.93em; }
+.files-list > listview > row > cell { padding: 3px 8px; }
+.files-list > listview > row { border-radius: 9px; }
+.files-list > listview { padding: 4px 8px 12px; }
+.files-list.data-table > listview > row > cell { border: none; }
+
+.cut, .hidden-file { opacity: .5; }
+.drop-folder { background: alpha(@accent_bg_color, .30); outline: 2px solid @accent_color; outline-offset: -2px; }
+
+.emblem { -gtk-icon-size: 12px; padding: 3px; border-radius: 99px; background: @popover_bg_color; }
+
+.pathbar { border-radius: 10px; padding: 0 3px; min-height: 34px; background: alpha(currentColor, .07); }
+.pathbar button { padding: 0 7px; min-height: 26px; margin: 4px 0; border-radius: 7px; font-weight: normal; }
+.pathbar button.current { font-weight: bold; }
+.pathbar .separator-label { opacity: .4; }
+
+.status-pill { padding: 5px 13px; margin: 10px; border-radius: 99px; font-size: .9em;
+  background: @popover_bg_color; border: 1px solid alpha(currentColor, .12); }
+
+.sidebar-list { background: none; padding: 0 6px 6px; }
+.sidebar-list row { border-radius: 9px; min-height: 34px; margin: 1px 0; padding: 0 8px; }
+.sidebar-section { font-size: .78em; font-weight: bold; opacity: .55; padding: 10px 8px 2px; }
+.sidebar-list row button { min-height: 24px; min-width: 24px; padding: 0; border-radius: 7px; }
+
+.job { padding: 8px 4px; }
+.keycap { padding: 2px 8px; border-radius: 6px; font-size: .88em; font-family: monospace;
+  background: alpha(currentColor, .08); border: 1px solid alpha(currentColor, .14); }
+.preview-text { font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", monospace; font-size: .92em; padding: 12px; }
+.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 99px; }
+.swatch:checked { outline: 2px solid currentColor; outline-offset: 2px; }
+.numeric { font-feature-settings: "tnum"; }

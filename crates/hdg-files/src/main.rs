@@ -1,1 +1,72 @@
-fn main() {}
+//! hdg-files : gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland.
+
+mod actions;
+mod app;
+mod clipboard;
+mod dbus;
+mod default_app;
+mod dialogs;
+mod icons;
+mod item;
+mod jobs;
+mod launch;
+mod location;
+mod menus;
+mod page;
+mod pathbar;
+mod preview;
+mod properties;
+mod sidebar;
+mod theme;
+mod thumbs;
+mod window;
+
+use clap::Parser;
+use gtk::glib;
+
+/// Gestionnaire de fichiers pour Arch Linux et Hyprland.
+#[derive(Debug, Parser)]
+#[command(version, about, disable_help_subcommand = true)]
+pub struct Args {
+    /// Dossiers à ouvrir, chemins ou adresses (smb://, trash:///, recent:///…)
+    #[arg(value_name = "EMPLACEMENT")]
+    pub locations: Vec<String>,
+
+    /// Ouvre toujours une nouvelle fenêtre
+    #[arg(short = 'w', long)]
+    pub new_window: bool,
+
+    /// Ouvre le dossier parent et sélectionne l'élément
+    #[arg(short, long)]
+    pub select: bool,
+
+    /// Ferme toutes les fenêtres
+    #[arg(short, long)]
+    pub quit: bool,
+
+    /// Définit hdg-files comme gestionnaire de fichiers par défaut, puis quitte
+    #[arg(long, conflicts_with_all = ["locations", "new_window", "select", "quit"])]
+    pub set_default: bool,
+}
+
+fn main() -> glib::ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("HDG_FILES_LOG")
+                .unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let raw: Vec<String> = std::env::args().collect();
+    // Lancement par D-Bus : GApplication traite lui-même cet argument.
+    if raw.get(1).map(String::as_str) != Some("--gapplication-service") {
+        // Aide, version et erreurs de saisie sont traitées ici, sans réveiller l'instance ouverte.
+        let args = Args::parse();
+        if args.set_default {
+            return default_app::set_default();
+        }
+    }
+    hdg_files_core::fsutil::raise_open_files_limit();
+    app::run()
+}

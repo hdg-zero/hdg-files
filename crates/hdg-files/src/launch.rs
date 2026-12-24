@@ -1,0 +1,105 @@
+//! Ouverture des fichiers avec les applications du système, et du terminal.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use hdg_files_core::{Entry, archive};
+
+use crate::window::Window;
+use crate::{app, dialogs, jobs};
+
+/// Ouvre chaque fichier avec son application par défaut, une seule fois par application.
+pub fn open(window: &Rc<Window>, entries: &[Entry]) {
+    let mut groups: Vec<(gio::AppInfo, Vec<gio::File>)> = Vec::new();
+    for entry in entries {
+        let app = gio::AppInfo::default_for_type(&entry.content_type, false);
+        match app {
+            Some(app) => match groups.iter_mut().find(|(a, _)| a.equal(&app)) {
+                Some((_, files)) => files.push(entry.file.clone()),
+                None => groups.push((app, vec![entry.file.clone()])),
+            },
+            // Sans application dédiée, une archive s'extrait sur place.
+            None if archive::is_archive(&entry.content_type) => {
+                if let Some(parent) = entry.file.parent() {
+                    jobs::extract(window, vec![entry.file.clone()], parent);
+                }
+            }
+            None => {
+                dialogs::open_with(window, vec![entry.file.clone()], &entry.content_type);
+                return;
+            }
+        }
+    }
+    for (app, files) in groups {
+        with(window, &app, &files);
+    }
+}
+
+pub fn with(window: &Rc<Window>, app: &gio::AppInfo, files: &[gio::File]) {
+    let context = gdk::Display::default().map(|d| d.app_launch_context());
+    let uris: Vec<String> = files.iter().map(|f| f.uri().into()).collect();
+    let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
+    if let Err(error) = app.launch_uris(&uris, context.as_ref()) {
+        window.toast(&format!("{} ne s'ouvre pas : {}", app.name(), error.message()));
+    }
+}
+
+/// Terminaux reconnus, du choix explicite de l'utilisateur au plus générique.
+const TERMINALS: [&str; 9] = [
+    "xdg-terminal-exec",
+    "kitty",
+    "ghostty",
+    "foot",
+    "alacritty",
+    "wezterm",
+    "ptyxis",
+    "gnome-terminal",
+    "konsole",
+];
+
+pub fn terminal(window: &Rc<Window>, dir: &Path) {
+    let configured = app::state().config.borrow().terminal.trim().to_owned();
+    let configured = if configured.is_empty() {
+        std::env::var("TERMINAL").unwrap_or_default()
+    } else {
+        configured
+    };
+    let argv = if configured.is_empty() {
+        TERMINALS
+            .iter()
+            .find(|t| glib::find_program_in_path(t).is_some())
+            .map(|t| vec![(*t).into()])
+    } else {
+        glib::shell_parse_argv(&configured).ok()
+    };
+    let Some(argv) = argv.filter(|a| !a.is_empty()) else {
+        window.toast("Aucun terminal trouvé. Indiquez le vôtre dans les préférences.");
+        return;
+    };
+    run(window, Command::new(&argv[0]).args(&argv[1..]).current_dir(dir));
+}
+
+/// Dossier à analyser dans hdg-disk, s'il est installé.
+pub fn has_hdg_disk() -> bool {
+    glib::find_program_in_path("hdg-disk-gui").is_some()
+}
+
+pub fn hdg_disk(window: &Rc<Window>, dir: &Path) {
+    run(window, Command::new("hdg-disk-gui").arg(dir));
+}
+
+fn run(window: &Rc<Window>, command: &mut Command) {
+    match command.stdin(Stdio::null()).spawn() {
+        // Un thread attend la fin du processus, sinon il resterait « zombie ».
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(error) => {
+            let name = command.get_program().to_string_lossy().into_owned();
+            window.toast(&format!("{name} ne démarre pas : {error}"));
+        }
+    }
+}

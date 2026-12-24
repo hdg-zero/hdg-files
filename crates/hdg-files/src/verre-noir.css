@@ -1,0 +1,54 @@
+/* Verre noir, variante mate : fond noir pur, hiérarchie par les bords, accent réservé aux états. */
+
+@define-color accent_color @ACCENT@;
+@define-color accent_bg_color @ACCENT@;
+@define-color accent_fg_color #0a0e11;
+@define-color window_bg_color #000000;
+@define-color window_fg_color #eef1f4;
+@define-color view_bg_color #000000;
+@define-color view_fg_color #eef1f4;
+@define-color headerbar_bg_color #000000;
+@define-color headerbar_fg_color #eef1f4;
+@define-color headerbar_backdrop_color #000000;
+@define-color headerbar_shade_color transparent;
+@define-color sidebar_bg_color #000000;
+@define-color sidebar_fg_color #eef1f4;
+@define-color sidebar_backdrop_color #000000;
+@define-color sidebar_border_color #1b2126;
+@define-color card_bg_color #080a0c;
+@define-color card_fg_color #eef1f4;
+@define-color dialog_bg_color #080a0c;
+@define-color dialog_fg_color #eef1f4;
+@define-color popover_bg_color #0c1013;
+@define-color popover_fg_color #eef1f4;
+@define-color thumbnail_bg_color #0c1013;
+@define-color destructive_bg_color #e8928c;
+@define-color destructive_fg_color #0a0e11;
+@define-color destructive_color #e8928c;
+@define-color error_color #e8928c;
+@define-color warning_color #e2bd8f;
+@define-color success_color #9fcbb0;
+
+window, popover, dialog { font-family: "Inter", "Cantarell", sans-serif; }
+
+popover > contents { border: 1px solid #2b333a; border-radius: 14px; }
+floating-sheet > sheet { border: 1px solid #2b333a; }
+
+.pathbar { background: #080a0c; box-shadow: inset 0 0 0 1px #1b2126; }
+.card, .boxed-list { box-shadow: 0 0 0 1px #1b2126; }
+
+.files-grid > child:hover, .files-list > listview > row:hover { background: #0c1013; }
+.files-grid > child:selected, .files-list > listview > row:selected {
+  background: alpha(@ACCENT@, .20); box-shadow: inset 0 0 0 1px alpha(@ACCENT@, .45); color: #eef1f4; }
+.files-grid > child:selected:hover, .files-list > listview > row:selected:hover { background: alpha(@ACCENT@, .27); }
+
+.sidebar-list row:hover { background: #0c1013; }
+.sidebar-list row:selected { background: #11171c; box-shadow: inset 2px 0 0 @ACCENT@; color: #eef1f4; }
+.sidebar-list row image { color: #9aa6b0; }
+.sidebar-list row:selected image { color: @ACCENT@; }
+
+.files-list > header > button { color: #9aa6b0; font-weight: 500; }
+.files-list > header { border-bottom: 1px solid #1b2126; background: #000000; }
+.dim-label { color: #9aa6b0; opacity: 1; }
+rubberband { background: alpha(@ACCENT@, .14); border: 1px solid @ACCENT@; border-radius: 4px; }
+tabbar .box { background: #000000; box-shadow: none; }

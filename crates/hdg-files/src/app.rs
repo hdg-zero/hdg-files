@@ -1,0 +1,375 @@
+//! Application : état partagé entre les fenêtres, ligne de commande et cycle de vie.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use hdg_files_core::bookmarks::{self, Bookmark};
+use hdg_files_core::config::Config;
+use hdg_files_core::ops::Step;
+
+use crate::jobs::Job;
+use crate::location::Location;
+use crate::page::Page;
+use crate::window::Window;
+use crate::{Args, actions, dbus, theme, thumbs};
+
+pub const APP_ID: &str = "io.github.hdg_zero.Files";
+/// Au-delà, les annulations les plus anciennes sont oubliées.
+const MAX_UNDO: usize = 100;
+
+/// Changement qui intéresse toutes les fenêtres.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// Préférences modifiées.
+    Config,
+    /// Signets, favoris, volumes ou corbeille modifiés.
+    Places,
+    /// Éléments coupés dans le presse-papiers.
+    Clipboard,
+    /// Pile d'annulation modifiée.
+    Undo,
+    /// Opérations en cours modifiées.
+    Jobs,
+    /// Fichiers modifiés par une opération, avec ceux à sélectionner.
+    Files { changed: Vec<gio::File>, select: Vec<gio::File> },
+}
+
+/// Opération que l'on peut annuler ou rétablir.
+#[derive(Clone)]
+pub struct Undoable {
+    /// Complète « Annuler : … ».
+    pub label: String,
+    pub steps: Vec<Step>,
+}
+
+pub struct State {
+    pub app: adw::Application,
+    pub config: RefCell<Config>,
+    pub bookmarks: RefCell<Vec<Bookmark>>,
+    pub starred: RefCell<Vec<String>>,
+    /// Adresses coupées, affichées en transparence jusqu'au collage.
+    pub cut: RefCell<Vec<String>>,
+    pub undo: RefCell<Vec<Undoable>>,
+    pub redo: RefCell<Vec<Undoable>>,
+    pub jobs: RefCell<Vec<Rc<Job>>>,
+    pub windows: RefCell<Vec<Rc<Window>>>,
+    /// Tous les onglets, y compris pendant leur passage d'une fenêtre à l'autre.
+    pub pages: RefCell<Vec<Rc<Page>>>,
+    pub thumbs: thumbs::Loader,
+    pub volumes: gio::VolumeMonitor,
+    save_pending: Cell<bool>,
+    monitors: RefCell<Vec<gio::FileMonitor>>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
+}
+
+/// État de l'application. N'existe qu'après le démarrage, dans le thread principal.
+pub fn state() -> Rc<State> {
+    STATE.with_borrow(|s| s.clone()).expect("état demandé avant le démarrage")
+}
+
+/// Transmet un changement à toutes les fenêtres.
+pub fn emit(event: &Event) {
+    let state = state();
+    let pages = state.pages.borrow().clone();
+    for page in pages {
+        page.on_event(event);
+    }
+    let windows = state.windows.borrow().clone();
+    for window in windows {
+        window.on_event(event);
+    }
+}
+
+impl State {
+    /// Modifie les préférences ; l'écriture sur disque est regroupée.
+    pub fn update_config(self: &Rc<Self>, change: impl FnOnce(&mut Config)) {
+        let before = self.config.borrow().clone();
+        change(&mut self.config.borrow_mut());
+        if *self.config.borrow() == before {
+            return;
+        }
+        let after = self.config.borrow().clone();
+        if (after.theme, &after.accent) != (before.theme, &before.accent) {
+            theme::apply(&after);
+        }
+        if !self.save_pending.replace(true) {
+            let state = Rc::clone(self);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                state.save_config();
+            });
+        }
+        // La taille de la fenêtre ne concerne pas l'affichage des autres.
+        let geometry = |c: &Config| Config {
+            window_width: 0,
+            window_height: 0,
+            maximized: false,
+            ..c.clone()
+        };
+        if geometry(&after) != geometry(&before) {
+            actions::sync_states();
+            emit(&Event::Config);
+        }
+    }
+
+    pub fn save_config(&self) {
+        if self.save_pending.replace(false)
+            && let Err(error) = self.config.borrow().save()
+        {
+            tracing::warn!(%error, "préférences non enregistrées");
+        }
+    }
+
+    pub fn push_undo(&self, entry: Undoable) {
+        if entry.steps.is_empty() {
+            return;
+        }
+        let mut undo = self.undo.borrow_mut();
+        undo.push(entry);
+        if undo.len() > MAX_UNDO {
+            undo.remove(0);
+        }
+    }
+
+    pub fn set_bookmarks(&self, list: Vec<Bookmark>) {
+        if let Err(error) = bookmarks::save(&list) {
+            tracing::warn!(%error, "signets non enregistrés");
+        }
+        self.bookmarks.replace(list);
+        emit(&Event::Places);
+    }
+
+    pub fn add_bookmark(&self, file: &gio::File) {
+        let uri = file.uri().to_string();
+        let mut list = self.bookmarks.borrow().clone();
+        if !list.iter().any(|b| b.uri == uri) {
+            list.push(Bookmark { uri, label: None });
+            self.set_bookmarks(list);
+        }
+    }
+
+    pub fn is_starred(&self, uri: &str) -> bool {
+        self.starred.borrow().iter().any(|s| s == uri)
+    }
+
+    pub fn set_starred(&self, uris: &[String], starred: bool) {
+        let mut list = self.starred.borrow().clone();
+        list.retain(|u| !uris.contains(u));
+        if starred {
+            list.extend_from_slice(uris);
+        }
+        self.replace_starred(list);
+    }
+
+    fn replace_starred(&self, list: Vec<String>) {
+        if let Err(error) = bookmarks::save_starred(&list) {
+            tracing::warn!(%error, "favoris non enregistrés");
+        }
+        self.starred.replace(list);
+        emit(&Event::Places);
+    }
+
+    /// Signets et favoris suivent les éléments déplacés ou renommés.
+    pub fn follow_moves(&self, steps: &[Step]) {
+        let mut marks = self.bookmarks.borrow().clone();
+        let mut starred = self.starred.borrow().clone();
+        for step in steps {
+            let Step::Move { from, to } = step else { continue };
+            for uri in marks.iter_mut().map(|m| &mut m.uri).chain(starred.iter_mut()) {
+                if let Some(moved) = bookmarks::follow_move(uri, from, to) {
+                    *uri = moved;
+                }
+            }
+        }
+        if marks != *self.bookmarks.borrow() {
+            self.set_bookmarks(marks);
+        }
+        if starred != *self.starred.borrow() {
+            self.replace_starred(starred);
+        }
+    }
+
+    pub fn active_window(&self) -> Option<Rc<Window>> {
+        let active = self.app.active_window()?;
+        self.windows
+            .borrow()
+            .iter()
+            .find(|w| w.widget.upcast_ref::<gtk::Window>() == &active)
+            .cloned()
+    }
+
+    /// Recharge ce qu'une autre application a pu modifier.
+    fn watch_files(self: &Rc<Self>) {
+        let trash = hdg_files_core::trash::TrashDir::home().files_dir();
+        let mut monitors = Vec::new();
+        for (path, is_bookmarks) in [(bookmarks::path(), true), (trash, false)] {
+            let file = gio::File::for_path(path);
+            let Ok(monitor) = file.monitor(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+            else {
+                continue;
+            };
+            let state = Rc::downgrade(self);
+            let pending = Rc::new(Cell::new(false));
+            monitor.connect_changed(move |_, _, _, _| {
+                if pending.replace(true) {
+                    return;
+                }
+                let (state, pending) = (state.clone(), Rc::clone(&pending));
+                glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                    pending.set(false);
+                    let Some(state) = state.upgrade() else { return };
+                    if is_bookmarks {
+                        let list = bookmarks::load();
+                        if list == *state.bookmarks.borrow() {
+                            return;
+                        }
+                        state.bookmarks.replace(list);
+                    }
+                    emit(&Event::Places);
+                });
+            });
+            monitors.push(monitor);
+        }
+        self.monitors.replace(monitors);
+    }
+}
+
+pub fn run() -> glib::ExitCode {
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
+    app.connect_startup(startup);
+    app.connect_activate(|_| {
+        open_locations(&[], false);
+    });
+    app.connect_open(|_, files, _| {
+        let locations: Vec<_> = files.iter().cloned().map(Location::for_file).collect();
+        open_locations(&locations, true);
+    });
+    app.connect_command_line(|app, line| {
+        let args: Vec<String> =
+            line.arguments().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let Ok(args) = <Args as clap::Parser>::try_parse_from(args) else {
+            return glib::ExitCode::from(2);
+        };
+        handle(app, &args, &line.cwd().unwrap_or_else(|| PathBuf::from("/")));
+        glib::ExitCode::SUCCESS
+    });
+    app.connect_shutdown(|_| {
+        if let Some(state) = STATE.with_borrow(|s| s.clone()) {
+            state.save_config();
+        }
+    });
+    app.run()
+}
+
+fn startup(app: &adw::Application) {
+    glib::set_application_name("Fichiers");
+    gtk::Window::set_default_icon_name(APP_ID);
+    let (config, problem) = Config::load();
+    if let Some(problem) = problem {
+        tracing::warn!("préférences illisibles, valeurs par défaut utilisées : {problem}");
+    }
+    theme::apply(&config);
+    let state = Rc::new(State {
+        app: app.clone(),
+        config: RefCell::new(config),
+        bookmarks: RefCell::new(bookmarks::load()),
+        starred: RefCell::new(bookmarks::load_starred()),
+        cut: RefCell::default(),
+        undo: RefCell::default(),
+        redo: RefCell::default(),
+        jobs: RefCell::default(),
+        windows: RefCell::default(),
+        pages: RefCell::default(),
+        thumbs: thumbs::Loader::new(),
+        volumes: gio::VolumeMonitor::get(),
+        save_pending: Cell::new(false),
+        monitors: RefCell::default(),
+    });
+    STATE.with_borrow_mut(|s| *s = Some(Rc::clone(&state)));
+    state.watch_files();
+    watch_volumes(&state.volumes);
+    actions::setup(app);
+    dbus::export(app);
+}
+
+fn watch_volumes(monitor: &gio::VolumeMonitor) {
+    monitor.connect_mount_added(|_, _| emit(&Event::Places));
+    monitor.connect_mount_removed(|_, mount| {
+        // Un onglet ouvert sur un volume retiré n'a plus rien à montrer.
+        let root = mount.root();
+        for page in state().pages.borrow().clone() {
+            page.leave(&root);
+        }
+        emit(&Event::Places);
+    });
+    monitor.connect_mount_changed(|_, _| emit(&Event::Places));
+    monitor.connect_volume_added(|_, _| emit(&Event::Places));
+    monitor.connect_volume_removed(|_, _| emit(&Event::Places));
+    monitor.connect_volume_changed(|_, _| emit(&Event::Places));
+}
+
+fn handle(app: &adw::Application, args: &Args, cwd: &std::path::Path) {
+    if args.quit {
+        app.quit();
+        return;
+    }
+    let locations: Vec<_> = args.locations.iter().map(|l| Location::parse(l, cwd)).collect();
+    if args.select {
+        let files: Vec<_> = locations.iter().filter_map(|l| l.folder().cloned()).collect();
+        show_items(&files);
+    } else {
+        open_locations(&locations, args.new_window);
+    }
+}
+
+/// Ouvre une fenêtre par emplacement. Sans emplacement ni `new_window`, réutilise l'existante.
+pub fn open_locations(locations: &[Location], new_window: bool) {
+    let state = state();
+    if locations.is_empty() {
+        let existing = state.active_window().or_else(|| state.windows.borrow().last().cloned());
+        match existing {
+            Some(window) if !new_window => window.widget.present(),
+            _ => {
+                Window::open(Location::home(), &[]);
+            }
+        }
+        return;
+    }
+    for location in locations {
+        // Un fichier ordinaire en argument : on montre où il se trouve.
+        match location.path() {
+            Some(path) if path.symlink_metadata().is_ok() && !path.is_dir() => {
+                show_items(&[gio::File::for_path(path)]);
+            }
+            _ => {
+                Window::open(location.clone(), &[]);
+            }
+        }
+    }
+}
+
+/// Ouvre les dossiers parents et y sélectionne `files`.
+pub fn show_items(files: &[gio::File]) {
+    let mut groups: Vec<(gio::File, Vec<gio::File>)> = Vec::new();
+    for file in files {
+        let Some(parent) = file.parent() else {
+            Window::open(Location::Folder(file.clone()), &[]);
+            continue;
+        };
+        match groups.iter_mut().find(|(p, _)| p.equal(&parent)) {
+            Some((_, list)) => list.push(file.clone()),
+            None => groups.push((parent, vec![file.clone()])),
+        }
+    }
+    for (parent, files) in groups {
+        Window::open(Location::Folder(parent), &files);
+    }
+}

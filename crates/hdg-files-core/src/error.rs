@@ -13,6 +13,8 @@ pub enum Error {
     Cancelled,
     /// Le volume n'a pas de corbeille utilisable : l'interface propose la suppression définitive.
     TrashUnavailable(PathBuf),
+    /// Emplacement distant à monter avant de le lire.
+    NotMounted,
     /// Plus de place sur la destination : poursuivre échouerait pour chaque fichier.
     NoSpace(String),
     Failed(String),
@@ -37,6 +39,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cancelled => f.write_str("Opération annulée"),
+            Self::NotMounted => f.write_str("Cet emplacement n'est pas monté"),
             Self::TrashUnavailable(path) => {
                 write!(f, "Aucune corbeille disponible pour « {} »", path.display())
             }
@@ -80,6 +83,7 @@ impl From<glib::Error> for Error {
         match err.kind::<E>() {
             Some(E::Cancelled) => Self::Cancelled,
             Some(E::NoSpace) => Self::NoSpace("Espace disque insuffisant".into()),
+            Some(E::NotMounted) => Self::NotMounted,
             Some(E::PermissionDenied) => Self::msg("Permission refusée"),
             Some(E::NotFound) => Self::msg("Fichier ou dossier introuvable"),
             Some(E::Exists) => Self::msg("Un élément porte déjà ce nom"),
