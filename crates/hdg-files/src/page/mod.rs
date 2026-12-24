@@ -34,6 +34,9 @@ struct Visit {
     selected: Vec<gio::File>,
 }
 
+/// Ordre d'affichage : critère, sens, dossiers d'abord.
+type Order = (SortBy, bool, bool);
+
 pub struct Page {
     pub root: gtk::Overlay,
     stack: gtk::Stack,
@@ -67,6 +70,12 @@ pub struct Page {
     changed: RefCell<HashSet<String>>,
     flush_scheduled: Cell<bool>,
     cells: RefCell<Vec<cells::Bound>>,
+    /// Préférences déjà appliquées au tri et au filtre : les refaire sur 100 000 éléments à
+    /// chaque cran de zoom figerait la vue.
+    order: Cell<Order>,
+    show_hidden: Cell<bool>,
+    /// Vrai pendant que la sélection est modifiée par programme.
+    selecting: Cell<bool>,
     /// Vrai pendant que le tri est appliqué par programme aux en-têtes de colonnes.
     syncing_sort: Cell<bool>,
 }
@@ -121,6 +130,7 @@ impl Page {
             .can_target(false)
             .visible(false)
             .build();
+        let config = app::state().config.borrow().clone();
         let root = gtk::Overlay::builder().child(&stack).build();
         root.add_overlay(&pill);
 
@@ -151,6 +161,9 @@ impl Page {
             changed: RefCell::default(),
             flush_scheduled: Cell::new(false),
             cells: RefCell::default(),
+            order: Cell::new((config.sort_by, config.sort_descending, config.folders_first)),
+            show_hidden: Cell::new(config.show_hidden),
+            selecting: Cell::new(false),
             syncing_sort: Cell::new(false),
         });
         page.connect();
@@ -169,24 +182,17 @@ impl Page {
                 let item = object.downcast_ref::<FileItem>();
                 let hidden = item.is_some_and(|i| i.with(|e| e.hidden));
                 // La recherche a déjà écarté les fichiers cachés si besoin.
-                !hidden
-                    || app::state().config.borrow().show_hidden
-                    || weak.upgrade().is_some_and(|p| p.is_searching())
+                !hidden || weak.upgrade().is_some_and(|p| p.show_hidden.get() || p.is_searching())
             }
         ));
-        self.sorter.set_sort_func(|a, b| {
+        let page = weak.clone();
+        self.sorter.set_sort_func(move |a, b| {
             let (Some(a), Some(b)) = (a.downcast_ref::<FileItem>(), b.downcast_ref::<FileItem>())
             else {
                 return gtk::Ordering::Equal;
             };
-            let state = app::state();
-            let config = state.config.borrow();
-            a.with(|a| {
-                b.with(|b| {
-                    compare(a, b, config.sort_by, config.sort_descending, config.folders_first)
-                })
-            })
-            .into()
+            let Some(page) = page.upgrade() else { return gtk::Ordering::Equal };
+            a.with(|a| b.with(|b| compare(a, b, page.order.get()))).into()
         });
         self.selection.connect_selection_changed(glib::clone!(
             #[strong]
@@ -361,11 +367,15 @@ impl Page {
             .filter(|i| self.item_at(*i).is_some_and(|item| set.contains(&item)))
             .collect();
         let Some(&first) = positions.first() else { return };
-        self.selection.unselect_all();
+        let chosen = gtk::Bitset::new_empty();
         for position in &positions {
-            self.selection.select_item(*position, false);
+            chosen.add(*position);
         }
+        self.selecting.set(true);
+        let all = gtk::Bitset::new_range(0, self.selection.n_items());
+        self.selection.set_selection(&chosen, &all);
         self.scroll_to(first);
+        self.selecting.set(false);
         if positions.len() == wanted.len() {
             self.pending_select.borrow_mut().clear();
         }
@@ -423,6 +433,11 @@ impl Page {
     }
 
     fn selection_changed(&self) {
+        // L'utilisateur a choisi autre chose : un élément attendu qui arriverait plus tard ne
+        // doit pas lui reprendre la sélection.
+        if !self.selecting.get() && !self.loading.get() {
+            self.pending_select.borrow_mut().clear();
+        }
         self.update_pill();
         if let Some(window) = self.window() {
             window.selection_changed();
@@ -508,8 +523,17 @@ impl Page {
         }
         self.grid.set_single_click_activate(config.single_click);
         self.list.set_single_click_activate(config.single_click);
-        self.filter.changed(gtk::FilterChange::Different);
-        self.sorter.changed(gtk::SorterChange::Different);
+        if self.show_hidden.replace(config.show_hidden) != config.show_hidden {
+            self.filter.changed(if config.show_hidden {
+                gtk::FilterChange::LessStrict
+            } else {
+                gtk::FilterChange::MoreStrict
+            });
+        }
+        let order = (config.sort_by, config.sort_descending, config.folders_first);
+        if self.order.replace(order) != order {
+            self.sorter.changed(gtk::SorterChange::Different);
+        }
         self.syncing_sort.set(true);
         self.columns.show_sort(&self.list, config.sort_by, config.sort_descending);
         self.syncing_sort.set(false);
@@ -589,7 +613,7 @@ pub fn zoom(step: i32) {
     });
 }
 
-fn compare(a: &Entry, b: &Entry, by: SortBy, descending: bool, folders_first: bool) -> Ordering {
+fn compare(a: &Entry, b: &Entry, (by, descending, folders_first): Order) -> Ordering {
     if folders_first && a.is_dir() != b.is_dir() {
         return b.is_dir().cmp(&a.is_dir());
     }
@@ -623,17 +647,13 @@ mod tests {
             content_type: String::new(),
             size,
             modified: 0,
-            accessed: 0,
-            created: 0,
-            mode: 0,
-            owner: String::new(),
-            group: String::new(),
             hidden: false,
             symlink_target: None,
             is_symlink: false,
             can_write: true,
             target_uri: None,
             trash: None,
+            details: None,
         }
     }
 
@@ -643,9 +663,9 @@ mod tests {
         let small = entry("a", Kind::File, 1);
         let big = entry("b", Kind::File, 9);
         for descending in [false, true] {
-            assert_eq!(compare(&dir, &small, SortBy::Size, descending, true), Ordering::Less);
+            assert_eq!(compare(&dir, &small, (SortBy::Size, descending, true)), Ordering::Less);
         }
-        assert_eq!(compare(&small, &big, SortBy::Size, true, true), Ordering::Greater);
-        assert_eq!(compare(&dir, &small, SortBy::Name, false, false), Ordering::Greater);
+        assert_eq!(compare(&small, &big, (SortBy::Size, true, true)), Ordering::Greater);
+        assert_eq!(compare(&dir, &small, (SortBy::Name, false, false)), Ordering::Greater);
     }
 }

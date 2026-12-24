@@ -6,6 +6,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use hdg_files_core::Entry;
+use hdg_files_core::thumbnail::Size;
 
 mod imp {
     use super::*;
@@ -21,6 +22,8 @@ mod imp {
         pub revision: Cell<u32>,
         /// Nombre d'éléments d'un dossier, compté quand il devient visible.
         pub children: Cell<Option<u64>>,
+        /// Taille demandée pour `thumbnail` : une petite image reste plus petite que sa case.
+        pub thumbnail_size: Cell<Option<Size>>,
         pub thumbnail_failed: Cell<bool>,
         /// Nombre de cellules qui affichent cet objet.
         pub bound: Cell<u32>,
@@ -71,7 +74,7 @@ impl FileItem {
         self.imp().children.set(None);
         if content_changed {
             self.imp().thumbnail_failed.set(false);
-            self.set_thumbnail(None::<gtk::gdk::Texture>);
+            self.show_thumbnail(None, None);
         }
         self.set_revision(self.revision().wrapping_add(1));
     }
@@ -83,6 +86,17 @@ impl FileItem {
     pub fn set_children(&self, count: u64) {
         self.imp().children.set(Some(count));
         self.set_revision(self.revision().wrapping_add(1));
+    }
+
+    /// Affiche une vignette, ou l'oublie.
+    pub fn show_thumbnail(&self, texture: Option<gtk::gdk::Texture>, size: Option<Size>) {
+        // Avant la propriété : son changement fait aussitôt vérifier la taille.
+        self.imp().thumbnail_size.set(size);
+        self.set_thumbnail(texture);
+    }
+
+    pub fn thumbnail_size(&self) -> Option<Size> {
+        self.imp().thumbnail_size.get()
     }
 
     pub fn thumbnail_failed(&self) -> bool {

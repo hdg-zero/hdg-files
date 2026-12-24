@@ -6,7 +6,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use hdg_files_core::config::{Config, SortBy, View};
 use hdg_files_core::ops::{self, Mode, native_path};
-use hdg_files_core::trash;
+use hdg_files_core::{Entry, trash};
 
 use crate::clipboard::{self, Content};
 use crate::location::Location;
@@ -421,6 +421,10 @@ pub fn update(window: &Rc<Window>, page: &Rc<Page>) {
     enable(&["terminal-here"], location.path().is_some());
 }
 
+/// Au-delà, on demande confirmation : Ctrl+A puis Entrée ne doit pas ouvrir mille onglets.
+const MANY: usize = 20;
+
+#[derive(Clone, Copy)]
 enum OpenIn {
     Here,
     Tab,
@@ -434,6 +438,19 @@ fn open(window: &Rc<Window>, page: &Rc<Page>, target: OpenIn) {
         window.toast("Restaurez l'élément avant de l'ouvrir");
         return;
     }
+    if entries.len() <= MANY {
+        open_all(window, entries, target);
+        return;
+    }
+    let window = Rc::clone(window);
+    glib::spawn_future_local(async move {
+        if dialogs::confirm_open(&window, entries.len()).await {
+            open_all(&window, entries, target);
+        }
+    });
+}
+
+fn open_all(window: &Rc<Window>, entries: Vec<Entry>, target: OpenIn) {
     let mut files = Vec::new();
     let mut folders = Vec::new();
     for entry in entries {

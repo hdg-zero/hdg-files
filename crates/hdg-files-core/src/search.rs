@@ -175,6 +175,13 @@ impl Batch<'_> {
         }
     }
 
+    /// Montre un résultat trouvé il y a un moment, même si le suivant se fait attendre.
+    fn flush_if_due(&mut self) {
+        if !self.entries.is_empty() && self.since.elapsed().as_millis() >= 60 {
+            self.flush();
+        }
+    }
+
     fn flush(&mut self) {
         if !self.entries.is_empty() {
             (self.emit)(std::mem::take(&mut self.entries));
@@ -211,6 +218,7 @@ fn run_local(
             if cancel.is_cancelled() || found.load(Ordering::Relaxed) >= MAX_RESULTS {
                 return WalkState::Quit;
             }
+            batch.flush_if_due();
             let Ok(item) = item else {
                 return WalkState::Continue;
             };
@@ -218,11 +226,14 @@ fn run_local(
                 return WalkState::Continue;
             }
             let regular = item.file_type().is_some_and(|t| t.is_file());
-            let matched = matcher.name(&item.file_name().to_string_lossy())
-                || (regular && matcher.content(item.path(), &mut buffer));
-            if matched
-                && let Ok(entry) = listing::read_one(&gio::File::for_path(item.path()), cancel)
+            let named = matcher.name(&item.file_name().to_string_lossy());
+            if !named && !(regular && matcher.content.is_some()) {
+                return WalkState::Continue;
+            }
+            // Type et date d'abord : ils évitent de lire le contenu d'un fichier écarté.
+            if let Ok(entry) = listing::read_one(&gio::File::for_path(item.path()), cancel)
                 && matcher.entry(&entry)
+                && (named || matcher.content(item.path(), &mut buffer))
                 && found.fetch_add(1, Ordering::Relaxed) < MAX_RESULTS
             {
                 batch.push(entry);

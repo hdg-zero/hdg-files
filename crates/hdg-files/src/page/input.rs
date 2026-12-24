@@ -38,7 +38,11 @@ impl Page {
         let weak = Rc::downgrade(self);
         let activate = move |position: u32| {
             let Some(page) = weak.upgrade() else { return };
-            page.select_only(position);
+            // Entrée ouvre toute la sélection. Au clic simple, seul l'élément visé compte.
+            let single_click = app::state().config.borrow().single_click;
+            if single_click || !page.selection.is_selected(position) {
+                page.select_only(position);
+            }
             if let Some(window) = page.window() {
                 WidgetExt::activate_action(&window.widget, "win.open", None).ok();
             }

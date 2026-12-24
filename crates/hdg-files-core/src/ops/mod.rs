@@ -13,6 +13,7 @@
 
 mod transfer;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -130,18 +131,20 @@ pub struct Outcome {
 impl Outcome {
     /// Éléments à sélectionner une fois l'opération finie.
     pub fn results(&self) -> Vec<gio::File> {
-        let mut files: Vec<gio::File> = Vec::new();
-        for step in &self.journal {
-            match step {
-                Step::Create(file) => files.push(file.clone()),
-                Step::Move { from, to } => {
-                    // Un échange de noms passe par des noms temporaires : seul le dernier compte.
-                    files.retain(|f| !f.equal(from));
-                    files.push(to.clone());
-                }
-                _ => {}
+        // Un échange de noms passe par des noms temporaires : seul le dernier compte. En
+        // remontant le journal, un nom quitté plus tard est déjà connu.
+        let mut left = HashSet::new();
+        let mut files = Vec::new();
+        for step in self.journal.iter().rev() {
+            let (Step::Create(file) | Step::Move { to: file, .. }) = step else { continue };
+            if !left.contains(&file.uri()) {
+                files.push(file.clone());
+            }
+            if let Step::Move { from, .. } = step {
+                left.insert(from.uri());
             }
         }
+        files.reverse();
         files
     }
 }
@@ -334,8 +337,8 @@ pub fn rename(
             (!target.equal(file)).then(|| (file.clone(), target))
         })
         .collect();
-    let overlap =
-        plan.iter().any(|(_, target)| plan.iter().any(|(source, _)| source.equal(target)));
+    let sources: HashSet<_> = plan.iter().map(|(source, _)| source.uri()).collect();
+    let overlap = plan.iter().any(|(_, target)| sources.contains(&target.uri()));
 
     let result = (|| {
         for (_, name) in renames {
@@ -343,9 +346,12 @@ pub fn rename(
                 return Err(Error::msg(problem));
             }
         }
+        check(cancel)?;
+        // Une erreur qui arrête tout ne doit pas laisser de noms temporaires : le reste du lot
+        // retrouve alors son nom d'origine. Pour la même raison, un lot commencé va à son terme.
+        let mut fatal = None;
         let mut staged = Vec::new();
         for (file, target) in &plan {
-            check(cancel)?;
             let mut from = file.clone();
             if overlap {
                 let Some(parent) = file.parent() else { continue };
@@ -357,16 +363,23 @@ pub fn rename(
                         from = temp;
                     }
                     Err(error) => {
-                        ctx.fail(file, error)?;
+                        fatal = ctx.fail(file, error).err();
+                        if fatal.is_some() {
+                            break;
+                        }
                         continue;
                     }
                 }
             }
             staged.push((file.clone(), from, target.clone()));
         }
-        // Passé ce point on termine toujours : s'arrêter laisserait des noms temporaires.
         for (file, from, target) in staged {
             ctx.start(&file);
+            let target = match fatal {
+                Some(_) if overlap => file.clone(),
+                Some(_) => break,
+                None => target,
+            };
             match transfer::rename_file(&from, &target, &gio::Cancellable::new()) {
                 Ok(()) => ctx.outcome.journal.push(Step::Move { from, to: target }),
                 Err(error) => {
@@ -375,12 +388,12 @@ pub fn rename(
                     {
                         ctx.outcome.journal.push(Step::Move { from, to: file.clone() });
                     }
-                    ctx.fail(&file, error)?;
+                    fatal = ctx.fail(&file, error).err().or(fatal);
                 }
             }
             ctx.item_done();
         }
-        Ok(())
+        fatal.map_or(Ok(()), Err)
     })();
     if let Err(error @ (Error::Failed(_) | Error::NoSpace(_))) = &result
         && ctx.outcome.failures.is_empty()

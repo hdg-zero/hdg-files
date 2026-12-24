@@ -324,6 +324,40 @@ fn move_between_volumes_is_complete_or_nothing() {
 }
 
 #[test]
+fn move_between_volumes_keeps_attributes_and_owner() {
+    let tmp = sandbox();
+    let p = tmp.path();
+    let Some(other) = other_volume(p) else { return };
+    write(p.join("x/a"), "contenu");
+    let source = p.join("x/a");
+    // Changer de groupe demande d'en avoir un second, ou d'être root.
+    let owned = std::os::unix::fs::chown(&source, None, Some(1234)).is_ok();
+    let tagged =
+        rustix::fs::setxattr(&source, "user.note", b"garder", rustix::fs::XattrFlags::empty())
+            .is_ok();
+    let out = ops::transfer(
+        &[file(p.join("x"))],
+        &file(other.path()),
+        Mode::Move,
+        &skip(),
+        &gio::Cancellable::new(),
+    );
+    assert!(out.failures.is_empty(), "{:?}", out.failures);
+    let moved = other.path().join("x/a");
+    if owned {
+        assert_eq!(moved.metadata().unwrap().gid(), 1234);
+    }
+    let mut value = [0u8; 16];
+    // Le volume d'arrivée peut ne pas connaître les attributs étendus.
+    if tagged
+        && rustix::fs::setxattr(&moved, "user.t", b"", rustix::fs::XattrFlags::empty()).is_ok()
+    {
+        let n = rustix::fs::getxattr(&moved, "user.note", &mut value[..]).unwrap();
+        assert_eq!(&value[..n], b"garder");
+    }
+}
+
+#[test]
 fn unreadable_content_keeps_the_original_when_moving() {
     let tmp = sandbox();
     let p = tmp.path();
@@ -418,6 +452,9 @@ fn rename_can_swap_names() {
     assert!(out.failures.is_empty(), "{:?}", out.failures);
     assert_eq!(fs::read_to_string(p.join("a")).unwrap(), "2");
     no_temporary_left(p);
+    // Seuls les noms définitifs seront sélectionnés, pas les noms temporaires.
+    let results: Vec<_> = out.results().iter().filter_map(|f| f.basename()).collect();
+    assert_eq!(results, [PathBuf::from("b"), PathBuf::from("a")]);
     // L'annulation d'un échange rencontre elle aussi des noms occupés.
     let undo = ops::revert(&out.journal, &skip(), &gio::Cancellable::new());
     assert!(undo.failures.is_empty(), "{:?}", undo.failures);

@@ -67,6 +67,5 @@ fn main() -> glib::ExitCode {
             return default_app::set_default();
         }
     }
-    hdg_files_core::fsutil::raise_open_files_limit();
     app::run()
 }

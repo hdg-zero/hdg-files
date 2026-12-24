@@ -122,6 +122,17 @@ async fn summary_row(label: &str, file: &gio::File) -> adw::ActionRow {
     adw::ActionRow::builder().title(label).subtitle(detail).build()
 }
 
+/// Demande avant d'ouvrir beaucoup d'éléments à la fois.
+pub async fn confirm_open(window: &Rc<Window>, count: usize) -> bool {
+    let dialog = alert(
+        &format!("Ouvrir {} ?", format::count(count as u64, "élément", "éléments")),
+        "Chaque dossier prendra un onglet, et chaque fichier s'ouvrira dans son application.",
+        &[("cancel", "Annuler"), ("open", "Tout ouvrir")],
+    );
+    dialog.set_response_appearance("open", SUGGESTED);
+    dialog.choose_future(Some(&window.widget)).await == "open"
+}
+
 pub fn confirm_delete(window: &Rc<Window>, files: Vec<gio::File>, no_trash: bool) {
     if files.is_empty() {
         return;
@@ -269,6 +280,14 @@ pub fn open_with(window: &Rc<Window>, files: Vec<gio::File>, content_type: &str)
         #[weak]
         list,
         move |_| list.invalidate_filter()
+    ));
+    // Le champ garde Échap pour lui : sans cela, la touche ne fermerait pas la fenêtre.
+    search.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
     ));
 
     let default = gtk::CheckButton::with_label("Toujours utiliser pour ce type de fichier");

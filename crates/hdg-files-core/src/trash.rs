@@ -98,7 +98,13 @@ impl TrashDir {
     }
 
     fn put(&self, path: &Path) -> Result<TrashedItem> {
-        self.create()?;
+        // Un volume en lecture seule, ou dont la corbeille appartient à un autre, n'en a pas pour
+        // nous. Un échec sur la corbeille personnelle garde sa vraie cause.
+        let unusable = |error: std::io::Error| match &self.top {
+            Some(_) => Error::TrashUnavailable(path.to_path_buf()),
+            None => error.into(),
+        };
+        self.create().map_err(unusable)?;
         let name = path.file_name().ok_or_else(|| Error::msg("Chemin invalide"))?;
         let recorded = match &self.top {
             Some(top) => path.strip_prefix(top).unwrap_or(path),
@@ -120,7 +126,7 @@ impl TrashDir {
                 match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&info) {
                     Ok(file) => file,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(unusable(e)),
                 };
             let stored = self.files_dir().join(&candidate);
             let moved = file
@@ -220,12 +226,17 @@ pub fn put(path: &Path) -> Result<TrashedItem> {
     let top =
         fsutil::mount_point(&parent).ok_or_else(|| Error::TrashUnavailable(path.to_path_buf()))?;
     let path = parent.join(path.file_name().unwrap_or_default());
-    TrashDir::on_volume(&top)
-        .iter()
-        .find_map(|dir| dir.put(&path).ok())
-        // Sous-volume btrfs imbriqué : autre périphérique, mais même point de montage.
-        .or_else(|| home.put(&path).ok())
-        .ok_or(Error::TrashUnavailable(path))
+    let mut dirs = TrashDir::on_volume(&top);
+    // Sous-volume btrfs imbriqué : autre périphérique, mais même point de montage.
+    dirs.push(home);
+    for dir in dirs {
+        match dir.put(&path) {
+            Err(Error::TrashUnavailable(_)) => {}
+            // Élément protégé, disque plein : proposer une suppression définitive serait trompeur.
+            other => return other,
+        }
+    }
+    Err(Error::TrashUnavailable(path))
 }
 
 fn home_device(home: &TrashDir) -> Option<u64> {

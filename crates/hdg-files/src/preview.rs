@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::io::Read;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -17,6 +19,9 @@ use crate::{app, icons, theme};
 const MAX_TEXT: u64 = 256 * 1024;
 const MAX_IMAGE: u32 = 2560;
 
+/// Une lecture à la fois : une grande photo occupe déjà plusieurs centaines de Mio.
+static READING: Mutex<()> = Mutex::new(());
+
 struct Preview {
     window: adw::Window,
     title: adw::WindowTitle,
@@ -29,6 +34,9 @@ struct Preview {
     page: RefCell<Weak<Page>>,
     /// Élément affiché : une lecture terminée trop tard est ignorée.
     current: RefCell<Option<gio::File>>,
+    /// Numéro de la dernière demande : en gardant une flèche enfoncée, les images dépassées ne
+    /// sont pas décodées.
+    latest: Arc<AtomicU64>,
 }
 
 thread_local! {
@@ -111,6 +119,7 @@ impl Preview {
             detail,
             page: RefCell::new(Rc::downgrade(page)),
             current: RefCell::default(),
+            latest: Arc::default(),
         });
         let owner = Rc::downgrade(window);
         open.connect_clicked(move |_| {
@@ -167,8 +176,18 @@ impl Preview {
         };
         let (weak, file) = (Rc::downgrade(self), entry.file.clone());
         let content_type = entry.content_type.clone();
+        let latest = Arc::clone(&self.latest);
+        let turn = latest.fetch_add(1, Ordering::Relaxed) + 1;
         glib::spawn_future_local(async move {
-            let content = gio::spawn_blocking(move || read(&path, &content_type)).await;
+            let content = gio::spawn_blocking(move || {
+                let _turn = READING.lock().unwrap_or_else(PoisonError::into_inner);
+                if latest.load(Ordering::Relaxed) == turn {
+                    read(&path, &content_type)
+                } else {
+                    Content::Other
+                }
+            })
+            .await;
             let Some(preview) = weak.upgrade() else { return };
             if !preview.current.borrow().as_ref().is_some_and(|c| c.equal(&file)) {
                 return;

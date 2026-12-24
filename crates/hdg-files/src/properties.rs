@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use hdg_files_core::entry::Details;
 use hdg_files_core::ops::native_path;
 use hdg_files_core::stats::{self, Totals};
 use hdg_files_core::{Entry, format, fsutil, listing};
@@ -18,7 +19,10 @@ pub fn show(parent: &adw::ApplicationWindow, files: Vec<gio::File>) {
         let targets = files.clone();
         let entries = gio::spawn_blocking(move || {
             let cancel = gio::Cancellable::new();
-            targets.iter().filter_map(|f| listing::read_one(f, &cancel).ok()).collect::<Vec<_>>()
+            targets
+                .iter()
+                .filter_map(|f| listing::read_details(f, &cancel).ok())
+                .collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();
@@ -93,12 +97,13 @@ fn build(window: &Rc<Window>, entries: &[Entry]) -> adw::Dialog {
     }
     page.add(&general);
 
+    let details: Vec<&Details> = entries.iter().filter_map(|e| e.details.as_deref()).collect();
     if single {
         let dates = adw::PreferencesGroup::builder().title("Dates").build();
         for (title, time) in [
             ("Modifié", first.modified),
-            ("Créé", first.created),
-            ("Dernier accès", first.accessed),
+            ("Créé", details.first().map_or(0, |d| d.created)),
+            ("Dernier accès", details.first().map_or(0, |d| d.accessed)),
         ] {
             if time > 0 {
                 dates.add(&info(title, &format::date_full(time)));
@@ -109,8 +114,9 @@ fn build(window: &Rc<Window>, entries: &[Entry]) -> adw::Dialog {
             page.add(&app_group(window, first));
         }
     }
-    if entries.iter().all(|e| native_path(&e.file).is_some() && !e.owner.is_empty()) {
-        page.add(&permissions(window, entries));
+    let local = entries.iter().all(|e| native_path(&e.file).is_some());
+    if local && details.len() == entries.len() && details.iter().all(|d| !d.owner.is_empty()) {
+        page.add(&permissions(window, entries, &details));
     }
 
     let view = adw::ToolbarView::builder().content(&page).build();
@@ -121,6 +127,9 @@ fn build(window: &Rc<Window>, entries: &[Entry]) -> adw::Dialog {
         .content_height(620)
         .child(&view)
         .build();
+    // Sans élément actif, la fenêtre ne recevrait pas Échap.
+    view.set_focusable(true);
+    dialog.set_focus(Some(&view));
     measure(&dialog, &size, entries);
     dialog
 }
@@ -236,8 +245,12 @@ fn access_bits(index: u32) -> u32 {
     [0, 4, 6, 2][index.min(3) as usize]
 }
 
-fn permissions(window: &Rc<Window>, entries: &[Entry]) -> adw::PreferencesGroup {
-    let first = &entries[0];
+fn permissions(
+    window: &Rc<Window>,
+    entries: &[Entry],
+    details: &[&Details],
+) -> adw::PreferencesGroup {
+    let first = details[0];
     let group = adw::PreferencesGroup::builder()
         .title("Permissions")
         .description(if entries.len() == 1 {
@@ -248,7 +261,7 @@ fn permissions(window: &Rc<Window>, entries: &[Entry]) -> adw::PreferencesGroup 
         .build();
     let me = glib::user_name();
     // Seul le propriétaire, ou root, peut changer les permissions.
-    let editable = entries.iter().all(|e| *e.owner == *me.to_string_lossy() || me == "root");
+    let editable = details.iter().all(|d| *d.owner == *me.to_string_lossy() || me == "root");
     let mut combos = Vec::new();
     for (title, who, shift) in [
         ("Propriétaire", first.owner.as_str(), 6),

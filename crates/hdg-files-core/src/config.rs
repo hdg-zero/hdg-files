@@ -109,7 +109,11 @@ impl Config {
         match std::fs::read_to_string(path()) {
             Ok(text) => match Self::parse(&text) {
                 Ok(config) => (config, None),
-                Err(error) => (Self::default(), Some(error)),
+                Err(error) => {
+                    // La prochaine préférence modifiée réécrira ce fichier : on garde la saisie.
+                    let _ = std::fs::copy(path(), path().with_extension("toml.bak"));
+                    (Self::default(), Some(error))
+                }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => (Self::default(), None),
             Err(e) => (Self::default(), Some(e.to_string())),

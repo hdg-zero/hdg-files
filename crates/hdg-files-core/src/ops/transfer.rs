@@ -13,6 +13,20 @@ use crate::{fsutil, names, trash};
 
 const NOFOLLOW: gio::FileQueryInfoFlags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
 
+/// Soin apporté à une copie.
+#[derive(Clone, Copy)]
+struct Care {
+    /// Garde propriétaire et groupe : un élément déplacé reste le même.
+    owner: bool,
+    /// Attend l'écriture sur le disque de chaque fichier.
+    sync: bool,
+}
+
+const COPY: Care = Care { owner: false, sync: false };
+const MOVE_FILE: Care = Care { owner: true, sync: true };
+/// Le volume entier est synchronisé une seule fois, à la fin.
+const MOVE_TREE: Care = Care { owner: true, sync: false };
+
 struct Meta {
     file_type: gio::FileType,
     size: u64,
@@ -230,14 +244,14 @@ fn place(
         }
         Mode::Copy => {
             if !info.is_dir() {
-                copy_file(ctx, source, &target, &info, false, replaced.then_some(journal))?;
+                copy_file(ctx, source, &target, &info, COPY, replaced.then_some(journal))?;
                 record(ctx, journal, Step::Create(target));
                 return Ok(true);
             }
             if replaced {
                 set_aside(ctx, &target, journal)?;
             }
-            copy_dir(ctx, source, &target, false, journal)
+            copy_dir(ctx, source, &target, COPY, journal)
         }
         Mode::Move => {
             // L'ancien fichier n'est écarté que si le déplacement peut aboutir.
@@ -370,7 +384,7 @@ fn copy_file(
     source: &gio::File,
     target: &gio::File,
     info: &Meta,
-    durable: bool,
+    care: Care,
     replace: Option<bool>,
 ) -> Result<()> {
     if info.file_type == gio::FileType::Special {
@@ -389,12 +403,17 @@ fn copy_file(
         if info.file_type == gio::FileType::SymbolicLink {
             std::os::unix::fs::symlink(fs::read_link(&from)?, &temp)?;
         } else {
-            copy_regular(ctx, &from, &temp, durable)?;
+            copy_regular(ctx, &from, &temp, care)?;
         }
         if let Some(journal) = replace {
             set_aside(ctx, target, journal)?;
         }
-        Ok(fsutil::rename_noreplace(&temp, &to)?)
+        fsutil::rename_noreplace(&temp, &to)?;
+        // La source va disparaître : le nom définitif doit survivre à une coupure.
+        if care.sync {
+            fsutil::sync_dir(parent)?;
+        }
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -404,7 +423,7 @@ fn copy_file(
     result
 }
 
-fn copy_regular(ctx: &mut Context<'_>, from: &Path, temp: &Path, durable: bool) -> Result<()> {
+fn copy_regular(ctx: &mut Context<'_>, from: &Path, temp: &Path, care: Care) -> Result<()> {
     let input = fsutil::open_regular(from)?;
     let output = fs::File::create_new(temp)?;
     let cancel = ctx.cancel;
@@ -417,8 +436,8 @@ fn copy_regular(ctx: &mut Context<'_>, from: &Path, temp: &Path, durable: bool) 
         check(cancel)?;
     }
     copied?;
-    fsutil::copy_metadata(&input, &output, durable)?;
-    if durable {
+    fsutil::copy_metadata(&input, &output, care.owner)?;
+    if care.sync {
         output.sync_all()?;
     }
     Ok(())
@@ -456,7 +475,7 @@ fn copy_dir(
     ctx: &mut Context<'_>,
     source: &gio::File,
     target: &gio::File,
-    durable: bool,
+    care: Care,
     journal: bool,
 ) -> Result<bool> {
     match native_path(target) {
@@ -475,9 +494,9 @@ fn copy_dir(
             let name = child.basename().ok_or_else(|| Error::msg("Nom illisible"))?;
             let target = target.child(name);
             if info.is_dir() {
-                copy_dir(ctx, &child, &target, durable, false)
+                copy_dir(ctx, &child, &target, care, false)
             } else {
-                copy_file(ctx, &child, &target, &info, false, None).map(|()| true)
+                copy_file(ctx, &child, &target, &info, care, None).map(|()| true)
             }
         })();
         match copied {
@@ -489,7 +508,7 @@ fn copy_dir(
         }
     }
     if let (Some(from), Some(to)) = (native_path(source), native_path(target)) {
-        fsutil::copy_metadata(&fs::File::open(from)?, &fs::File::open(to)?, durable)?;
+        fsutil::copy_metadata(&fs::File::open(from)?, &fs::File::open(to)?, care.owner)?;
     }
     ctx.item_done();
     Ok(complete)
@@ -506,7 +525,7 @@ fn move_across(
 ) -> Result<bool> {
     if info.is_dir() {
         let mark = ctx.outcome.journal.len();
-        if !copy_dir(ctx, source, target, true, journal)? {
+        if !copy_dir(ctx, source, target, MOVE_TREE, journal)? {
             // La source reste intacte ; ce qui a été copié reste annulable.
             return Ok(false);
         }
@@ -515,7 +534,7 @@ fn move_across(
         }
         ctx.outcome.journal.truncate(mark);
     } else {
-        copy_file(ctx, source, target, info, true, replace)?;
+        copy_file(ctx, source, target, info, MOVE_FILE, replace)?;
     }
     check(ctx.cancel).inspect_err(|_| {
         // Annulé entre copie et suppression : les deux exemplaires existent.

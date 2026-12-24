@@ -1,6 +1,7 @@
 //! Application : état partagé entre les fenêtres, ligne de commande et cycle de vie.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -51,7 +52,7 @@ pub struct State {
     pub bookmarks: RefCell<Vec<Bookmark>>,
     pub starred: RefCell<Vec<String>>,
     /// Adresses coupées, affichées en transparence jusqu'au collage.
-    pub cut: RefCell<Vec<String>>,
+    pub cut: RefCell<HashSet<String>>,
     pub undo: RefCell<Vec<Undoable>>,
     pub redo: RefCell<Vec<Undoable>>,
     pub jobs: RefCell<Vec<Rc<Job>>>,

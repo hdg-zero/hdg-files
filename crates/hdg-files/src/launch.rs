@@ -14,6 +14,7 @@ use crate::{app, dialogs, jobs};
 /// Ouvre chaque fichier avec son application par défaut, une seule fois par application.
 pub fn open(window: &Rc<Window>, entries: &[Entry]) {
     let mut groups: Vec<(gio::AppInfo, Vec<gio::File>)> = Vec::new();
+    let mut unknown: Option<(Vec<gio::File>, &str)> = None;
     for entry in entries {
         let app = gio::AppInfo::default_for_type(&entry.content_type, false);
         match app {
@@ -27,14 +28,21 @@ pub fn open(window: &Rc<Window>, entries: &[Entry]) {
                     jobs::extract(window, vec![entry.file.clone()], parent);
                 }
             }
-            None => {
-                dialogs::open_with(window, vec![entry.file.clone()], &entry.content_type);
-                return;
-            }
+            // Une seule question à la fois, pour les fichiers du même type que le premier.
+            None => match &mut unknown {
+                Some((files, kind)) if *kind == entry.content_type => {
+                    files.push(entry.file.clone());
+                }
+                Some(_) => {}
+                None => unknown = Some((vec![entry.file.clone()], &entry.content_type)),
+            },
         }
     }
     for (app, files) in groups {
         with(window, &app, &files);
+    }
+    if let Some((files, content_type)) = unknown {
+        dialogs::open_with(window, files, content_type);
     }
 }
 

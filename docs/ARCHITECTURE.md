@@ -109,7 +109,7 @@ flowchart TD
 | :--- | :--- |
 | Pas de fichier tronqué | Nom temporaire, puis renommage. Une copie interrompue efface son fichier temporaire. |
 | Pas d'écrasement silencieux | `RENAME_NOREPLACE` : si un fichier apparaît entre la question et l'écriture, l'opération échoue au lieu de l'écraser. |
-| Pas de perte entre deux volumes | L'original n'est supprimé qu'après `fsync` (fichier) ou `syncfs` (dossier) et une copie complète. |
+| Pas de perte entre deux volumes | L'original n'est supprimé qu'après une copie complète et `fsync` du fichier et de son dossier, ou `syncfs` pour une arborescence. |
 | Pas de disque rempli pour rien | L'espace nécessaire est comparé à l'espace libre avant de commencer. |
 | Fichiers creux conservés | Les trous sont repérés avec `SEEK_DATA` et `SEEK_HOLE`. |
 
@@ -170,6 +170,8 @@ flowchart LR
     png --> cache
 ```
 
+Les vignettes affichées occupent au plus 64 Mio, hors éléments visibles : les plus anciennes sont relues du cache au besoin.
+
 Sans `bubblewrap`, les programmes externes ne sont pas lancés du tout. Par défaut, aucune vignette n'est créée pour un emplacement distant. Les archives sont extraites par `bsdtar` dans un nouveau dossier : il retire la racine des chemins absolus, refuse `..` et n'écrit pas à travers un lien symbolique. Un fichier exécutable s'ouvre avec son application ; il n'est jamais lancé.
 
 ## Intégration au bureau
@@ -180,7 +182,7 @@ Sans `bubblewrap`, les programmes externes ne sont pas lancés du tout. Par déf
 | `org.freedesktop.FileManager1` | « Afficher dans le dossier » des navigateurs et autres applications |
 | `~/.config/gtk-3.0/bookmarks` | Signets partagés avec Nautilus et les sélecteurs de fichiers GTK |
 | `~/.config/user-dirs.dirs` | Dossiers Documents, Images… de la barre latérale |
-| `~/.config/hdg-files/config.toml` | Préférences |
+| `~/.config/hdg-files/config.toml` | Préférences. Un fichier illisible est gardé en `config.toml.bak` |
 | `~/.local/share/hdg-files/starred` | Favoris |
 
 Le paquet n'installe pas de service `org.freedesktop.FileManager1` dans `/usr/share`, car Nautilus en fournit un et D-Bus choisirait au hasard. `hdg-files --set-default` écrit ce service dans le dossier personnel, qui est prioritaire.
@@ -195,11 +197,11 @@ Le paquet n'installe pas de service `org.freedesktop.FileManager1` dans `/usr/sh
 
 | Mesure | Médiane |
 | :--- | ---: |
-| Premier lot affichable, dossier de 100 000 fichiers | 2 ms |
-| Lecture complète des 100 000 fichiers | 696 ms |
+| Premier lot affichable, dossier de 100 000 fichiers | 1 ms |
+| Lecture complète des 100 000 fichiers | 522 ms |
 | Tri naturel de 100 000 noms | 22 ms |
-| Recherche par nom dans 100 000 fichiers | 92 ms |
-| Copie d'un fichier de 512 Mio | 172 ms |
+| Recherche par nom dans 100 000 fichiers | 71 ms |
+| Copie d'un fichier de 512 Mio | 151 ms |
 
 Le cache du noyau est chaud et ces valeurs dépendent de la machine : elles servent à repérer une régression, pas à comparer des logiciels.
 

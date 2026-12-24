@@ -26,11 +26,6 @@ pub struct Entry {
     pub size: u64,
     /// Secondes Unix, 0 si inconnu.
     pub modified: i64,
-    pub accessed: i64,
-    pub created: i64,
-    pub mode: u32,
-    pub owner: String,
-    pub group: String,
     pub hidden: bool,
     pub symlink_target: Option<PathBuf>,
     pub is_symlink: bool,
@@ -39,6 +34,19 @@ pub struct Entry {
     pub target_uri: Option<String>,
     /// Emplacement d'origine d'un élément de la corbeille.
     pub trash: Option<crate::trash::TrashedItem>,
+    /// Renseigné par [`crate::listing::read_details`] seulement : un dossier n'en a pas l'usage.
+    pub details: Option<Box<Details>>,
+}
+
+/// Ce que montre la fenêtre de propriétés.
+#[derive(Debug, Clone, Default)]
+pub struct Details {
+    /// Secondes Unix, 0 si inconnu.
+    pub accessed: i64,
+    pub created: i64,
+    pub mode: u32,
+    pub owner: String,
+    pub group: String,
 }
 
 impl Entry {

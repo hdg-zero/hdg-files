@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 
-use crate::entry::{Entry, Kind};
+use crate::entry::{Details, Entry, Kind};
 use crate::error::{Result, check};
 use crate::ops::native_path;
 use crate::trash::TrashedItem;
@@ -16,8 +16,8 @@ use crate::{fsutil, names};
 /// l'ouverture d'un gros dossier très lente. Les fichiers sans extension sont examinés à part.
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::size,\
 standard::fast-content-type,standard::is-hidden,standard::is-backup,standard::is-symlink,\
-standard::symlink-target,standard::target-uri,time::modified,time::access,time::created,\
-unix::mode,owner::user,owner::group,access::can-write";
+standard::symlink-target,standard::target-uri,time::modified,access::can-write";
+const DETAILS: &str = "time::access,time::created,unix::mode,owner::user,owner::group";
 
 const FIRST_BATCH: usize = 200;
 const BATCH: usize = 4000;
@@ -60,6 +60,22 @@ pub fn read_one(file: &gio::File, cancel: &gio::Cancellable) -> Result<Entry> {
     check(cancel)?;
     let info = file.query_info(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, Some(cancel))?;
     Ok(entry(file.clone(), &info, &mut 0))
+}
+
+/// Relit un élément avec ses dates, son propriétaire et ses permissions.
+pub fn read_details(file: &gio::File, cancel: &gio::Cancellable) -> Result<Entry> {
+    let mut entry = read_one(file, cancel)?;
+    let info = file.query_info(DETAILS, gio::FileQueryInfoFlags::NONE, Some(cancel))?;
+    let text =
+        |attribute: &str| info.attribute_string(attribute).map(String::from).unwrap_or_default();
+    entry.details = Some(Box::new(Details {
+        accessed: info.attribute_uint64("time::access") as i64,
+        created: info.attribute_uint64("time::created") as i64,
+        mode: info.attribute_uint32("unix::mode"),
+        owner: text("owner::user"),
+        group: text("owner::group"),
+    }));
+    Ok(entry)
 }
 
 /// Éléments de la corbeille, présentés sous leur nom d'origine.
@@ -129,20 +145,12 @@ fn entry(file: gio::File, info: &gio::FileInfo, sniffed: &mut usize) -> Entry {
             content_type = found;
         }
     }
-    let time = |attribute: &str| info.attribute_uint64(attribute) as i64;
-    let text =
-        |attribute: &str| info.attribute_string(attribute).map(String::from).unwrap_or_default();
     Entry {
         sort_key: sort_key(&name),
         kind,
         content_type,
         size,
-        modified: time("time::modified"),
-        accessed: time("time::access"),
-        created: time("time::created"),
-        mode: info.attribute_uint32("unix::mode"),
-        owner: text("owner::user"),
-        group: text("owner::group"),
+        modified: info.attribute_uint64("time::modified") as i64,
         hidden: info.is_hidden() || info.is_backup(),
         symlink_target: is_symlink.then(|| info.symlink_target()).flatten(),
         is_symlink,
@@ -150,6 +158,7 @@ fn entry(file: gio::File, info: &gio::FileInfo, sniffed: &mut usize) -> Entry {
         can_write: !info.has_attribute("access::can-write") || info.boolean("access::can-write"),
         target_uri: info.attribute_string("standard::target-uri").map(String::from),
         trash: None,
+        details: None,
         name,
         file,
     }
@@ -218,5 +227,17 @@ mod tests {
             names,
             ["1.txt", "02.txt", "10.txt", "Abc", "élan", "Été", "Photo 10", "photo2", "zoo"]
         );
+    }
+
+    #[test]
+    fn details_are_read_on_demand() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = gio::File::for_path(dir.path().join("a"));
+        std::fs::write(file.path().unwrap(), "x").unwrap();
+        let cancel = gio::Cancellable::new();
+        assert!(read_one(&file, &cancel).unwrap().details.is_none());
+        let details = read_details(&file, &cancel).unwrap().details.unwrap();
+        assert_ne!(details.mode & 0o400, 0);
+        assert!(details.accessed > 0);
     }
 }

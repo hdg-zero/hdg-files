@@ -1,5 +1,7 @@
 //! Presse-papiers compatible avec Nautilus, Nemo, Thunar et Dolphin.
 
+use std::collections::HashSet;
+
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use hdg_files_core::ops::native_path;
@@ -37,7 +39,7 @@ pub fn set_files(files: &[gio::File], cut: bool) {
         tracing::warn!(%error, "presse-papiers indisponible");
         return;
     }
-    app::state().cut.replace(if cut { uris } else { Vec::new() });
+    app::state().cut.replace(if cut { uris.into_iter().collect() } else { HashSet::new() });
     app::emit(&Event::Clipboard);
 }
 

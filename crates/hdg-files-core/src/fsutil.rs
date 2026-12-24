@@ -224,12 +224,25 @@ pub fn copy_metadata(src: &File, dst: &File, keep_owner: bool) -> io::Result<()>
 }
 
 fn copy_xattrs(src: &File, dst: &File) {
-    let mut names = vec![0u8; 64 * 1024];
-    let Ok(len) = rustix::fs::flistxattr(src, &mut names[..]) else {
-        return;
+    // La plupart des fichiers n'en ont aucun : un petit tampon évite d'en réserver un grand.
+    let mut names = [0u8; 1024];
+    let mut large = Vec::new();
+    let names = match rustix::fs::flistxattr(src, &mut names[..]) {
+        Ok(len) => &names[..len],
+        Err(Errno::RANGE) => {
+            large.resize(64 * 1024, 0);
+            match rustix::fs::flistxattr(src, &mut large[..]) {
+                Ok(len) => &large[..len],
+                Err(_) => return,
+            }
+        }
+        Err(_) => return,
     };
+    if names.is_empty() {
+        return;
+    }
     let mut value = vec![0u8; 64 * 1024];
-    for name in names[..len].split(|b| *b == 0) {
+    for name in names.split(|b| *b == 0) {
         let user = name.starts_with(b"user.") || name.starts_with(b"system.posix_acl_");
         if !user {
             continue;
@@ -306,19 +319,20 @@ fn remove_at(
     if step() { Ok(()) } else { Err(io::ErrorKind::Interrupted.into()) }
 }
 
+/// Écrit sur le disque les noms contenus dans `dir`. Sans cela, un fichier synchronisé peut
+/// retrouver son nom temporaire après une coupure.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    match File::open(dir)?.sync_all() {
+        // Certains systèmes de fichiers réseau ne savent pas synchroniser un dossier.
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        other => other,
+    }
+}
+
 /// Octets libres pour l'utilisateur sur le volume de `path`.
 pub fn free_space(path: &Path) -> Option<u64> {
     let stat = rustix::fs::statvfs(path).ok()?;
     Some(stat.f_bavail * stat.f_frsize)
-}
-
-/// Autorise autant de fichiers ouverts que le système le permet : la surveillance et la
-/// suppression d'arborescences profondes gardent un descripteur par niveau.
-pub fn raise_open_files_limit() {
-    use rustix::process::{Resource, getrlimit, setrlimit};
-    let mut limit = getrlimit(Resource::Nofile);
-    limit.current = limit.maximum;
-    let _ = setrlimit(Resource::Nofile, limit);
 }
 
 /// Point de montage contenant `path`, d'après `/proc/self/mountinfo`.

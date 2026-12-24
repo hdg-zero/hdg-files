@@ -33,7 +33,7 @@ const NATIVE_TYPES: [&str; 9] = [
     "image/qoi",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Size {
     Large,
     XLarge,
@@ -101,7 +101,10 @@ pub fn load(
             Ok(image)
         }
         Err(error) => {
-            let _ = write_cached(&failed, &RgbaImage::new(1, 1), uri, modified);
+            // Un fichier illisible en ce moment (droits, disparition) pourra l'être plus tard.
+            if path.canonicalize().is_ok_and(|p| fsutil::open_regular(&p).is_ok()) {
+                let _ = write_cached(&failed, &RgbaImage::new(1, 1), uri, modified);
+            }
             Err(error)
         }
     }

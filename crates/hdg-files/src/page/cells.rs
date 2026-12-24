@@ -171,15 +171,17 @@ impl Page {
                 }
                 item.with(|entry| {
                     label.set_label(&entry.name);
-                    let cut = app::state().cut.borrow().iter().any(|u| *u == entry.file.uri());
+                    let cut = {
+                        let state = app::state();
+                        let cut = state.cut.borrow();
+                        !cut.is_empty() && cut.contains(entry.file.uri().as_str())
+                    };
                     set_class(&content, "cut", cut);
                     set_class(&content, "hidden-file", entry.hidden);
                 });
                 let state = app::state();
                 let pixels = size * content.scale_factor();
-                if item.thumbnail().is_none() || pixels > 256 {
-                    state.thumbs.request(&item, pixels, &state.config.borrow());
-                }
+                state.thumbs.request(&item, pixels, &state.config.borrow());
             }
         ));
         cell.connect_item_notify(move |cell| {

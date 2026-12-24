@@ -18,8 +18,9 @@ use hdg_files_core::{Entry, Kind};
 
 use crate::item::FileItem;
 
-/// Vignettes gardées en mémoire. Les plus anciennes hors écran sont oubliées et relues du cache.
-const KEEP: usize = 512;
+/// Mémoire accordée aux vignettes. Les plus anciennes hors écran sont oubliées, et relues du cache
+/// au besoin.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 struct Request {
     id: u64,
@@ -30,7 +31,14 @@ struct Request {
     size: Size,
 }
 
-type Reply = (u64, Option<(u32, u32, Vec<u8>)>);
+type Reply = (u64, Size, Option<(u32, u32, Vec<u8>)>);
+
+/// Vignettes affichées, de la plus ancienne à la plus récente, avec leur poids en octets.
+#[derive(Default)]
+struct Shown {
+    items: VecDeque<(glib::WeakRef<FileItem>, usize)>,
+    bytes: usize,
+}
 
 struct Queue {
     pending: Mutex<Vec<Request>>,
@@ -59,8 +67,8 @@ impl Loader {
         let waiting: Waiting = Rc::default();
         let targets = Rc::clone(&waiting);
         glib::spawn_future_local(async move {
-            let mut shown: VecDeque<glib::WeakRef<FileItem>> = VecDeque::new();
-            while let Ok((id, image)) = receiver.recv().await {
+            let mut shown = Shown::default();
+            while let Ok((id, size, image)) = receiver.recv().await {
                 let item = {
                     let mut waiting = targets.borrow_mut();
                     let Some(index) = waiting.iter().position(|(i, _)| *i == id) else { continue };
@@ -71,6 +79,7 @@ impl Loader {
                     item.mark_thumbnail_failed();
                     continue;
                 };
+                let bytes = data.len();
                 let texture = gdk::MemoryTexture::new(
                     width as i32,
                     height as i32,
@@ -78,9 +87,8 @@ impl Loader {
                     &glib::Bytes::from_owned(data),
                     width as usize * 4,
                 );
-                item.set_thumbnail(Some(texture.upcast::<gdk::Texture>()));
-                shown.push_back(item.downgrade());
-                forget_old(&mut shown);
+                item.show_thumbnail(Some(texture.upcast()), Some(size));
+                shown.push(&item, bytes);
             }
         });
         Self { queue, waiting, next: Cell::new(0) }
@@ -88,9 +96,8 @@ impl Loader {
 
     /// Demande la vignette de `item`, si son type et les préférences s'y prêtent.
     pub fn request(&self, item: &FileItem, pixels: i32, config: &Config) {
-        if item.thumbnail_failed()
-            || item.thumbnail().is_some_and(|t| t.width().max(t.height()) >= pixels.min(256))
-        {
+        let size = if pixels > 256 { Size::XLarge } else { Size::Large };
+        if item.thumbnail_failed() || item.thumbnail_size().is_some_and(|s| s >= size) {
             return;
         }
         let Some((path, uri, modified, content_type)) = item.with(|e| wanted(e, config)) else {
@@ -103,7 +110,6 @@ impl Loader {
         let id = self.next.get();
         self.next.set(id + 1);
         waiting.push((id, item.downgrade()));
-        let size = if pixels > 256 { Size::XLarge } else { Size::Large };
         let mut pending = self.queue.pending.lock().unwrap_or_else(PoisonError::into_inner);
         pending.push(Request { id, path, uri, modified, content_type, size });
         self.queue.ready.notify_one();
@@ -144,15 +150,24 @@ fn wanted(entry: &Entry, config: &Config) -> Option<(PathBuf, String, i64, Strin
     Some((path, entry.file.uri().into(), entry.modified, entry.content_type.clone()))
 }
 
-fn forget_old(shown: &mut VecDeque<glib::WeakRef<FileItem>>) {
-    let mut tries = shown.len();
-    while shown.len() > KEEP && tries > 0 {
-        tries -= 1;
-        let Some(weak) = shown.pop_front() else { return };
-        match weak.upgrade() {
-            Some(item) if item.is_bound() => shown.push_back(weak),
-            Some(item) => item.set_thumbnail(None::<gdk::Texture>),
-            None => {}
+impl Shown {
+    fn push(&mut self, item: &FileItem, bytes: usize) {
+        self.items.push_back((item.downgrade(), bytes));
+        self.bytes += bytes;
+        for _ in 0..self.items.len() {
+            if self.bytes <= MAX_BYTES {
+                return;
+            }
+            let Some((weak, bytes)) = self.items.pop_front() else { return };
+            match weak.upgrade() {
+                Some(item) if item.is_bound() => {
+                    self.items.push_back((weak, bytes));
+                    continue;
+                }
+                Some(item) => item.show_thumbnail(None, None),
+                None => {}
+            }
+            self.bytes -= bytes;
         }
     }
 }
@@ -186,7 +201,7 @@ fn work(queue: &Queue, sender: &async_channel::Sender<Reply>) {
             Ok(Ok(image)) => Some((image.width(), image.height(), image.into_raw())),
             _ => None,
         };
-        if sender.send_blocking((request.id, reply)).is_err() {
+        if sender.send_blocking((request.id, request.size, reply)).is_err() {
             return;
         }
     }

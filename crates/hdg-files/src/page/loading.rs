@@ -9,7 +9,7 @@ use gtk::{gio, glib};
 use hdg_files_core::search::{self, Query};
 use hdg_files_core::{Entry, Error, listing, trash};
 
-use super::Page;
+use super::{Page, compare};
 use crate::item::FileItem;
 use crate::location::Location;
 
@@ -358,15 +358,18 @@ impl Page {
             }
             let mut added = Vec::new();
             let mut removed = HashSet::new();
+            let mut moved = HashSet::new();
+            let order = page.order.get();
             for (uri, entry) in read {
                 let known = page.by_uri.borrow().get(&uri).cloned();
                 match (entry, known) {
                     (Some(entry), Some(item)) => {
-                        // Le tri observe l'objet par sa position : le retirer puis le remettre
-                        // n'est nécessaire que si son rang peut changer.
+                        let same_place = item.with(|old| {
+                            old.hidden == entry.hidden && compare(old, &entry, order).is_eq()
+                        });
                         item.update(entry);
-                        if let Some(position) = page.store.find(&item) {
-                            page.store.items_changed(position, 1, 1);
+                        if !same_place {
+                            moved.insert(item);
                         }
                     }
                     (Some(entry), None) => {
@@ -383,6 +386,18 @@ impl Page {
                         removed.insert(item);
                     }
                     (None, None) => {}
+                }
+            }
+            // Le tri et le filtre ne regardent un élément que si sa position est signalée. Un seul
+            // parcours du modèle suffit pour tous.
+            if !moved.is_empty() {
+                let positions: Vec<u32> = (0..)
+                    .zip(page.store.iter::<FileItem>())
+                    .filter(|(_, item)| item.as_ref().is_ok_and(|i| moved.contains(i)))
+                    .map(|(position, _)| position)
+                    .collect();
+                for position in positions {
+                    page.store.items_changed(position, 1, 1);
                 }
             }
             if !removed.is_empty() {

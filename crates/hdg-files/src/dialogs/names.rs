@@ -244,8 +244,10 @@ fn rename_one(window: &Rc<Window>, page: &Rc<Page>, item: &FileItem) {
 pub fn compress(window: &Rc<Window>, page: &Rc<Page>) {
     let files = page.selected_files();
     let Some(dir) = files.first().and_then(|f| f.parent()) else { return };
-    let base = match &files[..] {
-        [one] => names::split_extension(&ops::display_name(one)).0.to_owned(),
+    let base = match &page.selected()[..] {
+        // « projet.v2 » n'a une extension que si c'est un fichier.
+        [one] if one.is_dir() => one.name.clone(),
+        [one] => names::split_extension(&one.name).0.to_owned(),
         _ => ops::display_name(&dir),
     };
     let labels: Vec<String> =
