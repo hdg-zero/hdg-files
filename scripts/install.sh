@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Installe hdg-files et son intégration au bureau. Utilisé par le PKGBUILD et l'archive portable.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[[ -d "$root/packaging" ]] || root="$(dirname "$root")"
+id=io.github.hdg_zero.Files
+prefix="$HOME/.local"
+destdir=""
+binary="$root/bin/hdg-files"
+[[ -e "$binary" ]] || binary="$root/target/release/hdg-files"
+uninstall=false
+
+usage() {
+    cat <<EOF
+Usage : install.sh [options]
+  (sans option)      installe dans ~/.local, sans droit administrateur
+  --prefix DOSSIER   préfixe d'installation, par exemple /usr/local
+  --destdir DOSSIER  racine temporaire, pour construire un paquet
+  --binary FICHIER   programme à installer
+  --uninstall        retire les fichiers installés sous le préfixe
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --prefix) prefix="${2:?dossier attendu}"; shift 2 ;;
+        --destdir) destdir="${2:?dossier attendu}"; shift 2 ;;
+        --binary) binary="${2:?fichier attendu}"; shift 2 ;;
+        --uninstall) uninstall=true; shift ;;
+        -h | --help) usage; exit 0 ;;
+        *) echo "Option inconnue : $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+share="$destdir$prefix/share"
+bin="$destdir$prefix/bin/hdg-files"
+desktop="$share/applications/$id.desktop"
+service="$share/dbus-1/services/$id.service"
+icon="$share/icons/hicolor/scalable/apps/$id.svg"
+metainfo="$share/metainfo/$id.metainfo.xml"
+
+if $uninstall; then
+    rm -fv -- "$bin" "$desktop" "$service" "$icon" "$metainfo"
+else
+    [[ -x "$binary" ]] || { echo "Erreur : $binary absent, lancez « cargo build --release »" >&2; exit 1; }
+    install -Dm755 "$binary" "$bin"
+    install -Dm644 "$root/packaging/arch/$id.desktop" "$desktop"
+    install -Dm644 "$root/packaging/arch/$id.svg" "$icon"
+    install -Dm644 "$root/packaging/arch/$id.metainfo.xml" "$metainfo"
+    install -dm755 "$(dirname "$service")"
+    # D-Bus exige un chemin absolu, qui dépend du préfixe.
+    sed "s|^Exec=/usr/bin/|Exec=$prefix/bin/|" "$root/packaging/arch/$id.service" > "$service"
+    chmod 644 "$service"
+fi
+
+# Dans un paquet, ces caches sont mis à jour par pacman.
+if [[ -z "$destdir" ]]; then
+    ! command -v update-desktop-database > /dev/null || update-desktop-database -q "$share/applications" || true
+    ! command -v gtk4-update-icon-cache > /dev/null || gtk4-update-icon-cache -qtf "$share/icons/hicolor" || true
+    if ! $uninstall; then
+        echo "hdg-files installé : $bin"
+        [[ ":$PATH:" == *":$prefix/bin:"* ]] || echo "Ajoutez $prefix/bin à votre PATH."
+        echo "Pour remplacer le gestionnaire actuel : hdg-files --set-default"
+    fi
+fi

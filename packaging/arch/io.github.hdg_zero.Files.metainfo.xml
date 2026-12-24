@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.hdg_zero.Files</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>hdg-files</name>
+  <summary>Gestionnaire de fichiers pour Arch Linux et Hyprland</summary>
+  <description>
+    <p>Un gestionnaire de fichiers rapide et sobre, dans l'esprit de GNOME Fichiers. Chaque opération s'annule, rien n'est remplacé sans passer par la corbeille, et les gros dossiers s'affichent sans attendre.</p>
+    <ul>
+      <li>Onglets, grille et liste, recherche par nom et par contenu</li>
+      <li>Annulation et rétablissement des copies, déplacements, renommages et suppressions</li>
+      <li>Renommage par lot, archives, vignettes, aperçu et propriétés</li>
+      <li>Volumes, partages réseau, signets, favoris et corbeille</li>
+    </ul>
+  </description>
+  <developer id="io.github.hdg_zero"><name>hdg-zero</name></developer>
+  <launchable type="desktop-id">io.github.hdg_zero.Files.desktop</launchable>
+  <url type="homepage">https://github.com/hdg-zero/hdg-files</url>
+  <url type="bugtracker">https://github.com/hdg-zero/hdg-files/issues</url>
+  <url type="help">https://hdg-zero.github.io/hdg-files/</url>
+  <screenshots>
+    <screenshot type="default"><image>https://raw.githubusercontent.com/hdg-zero/hdg-files/main/docs/images/grille.png</image></screenshot>
+  </screenshots>
+  <provides><binary>hdg-files</binary><mediatype>inode/directory</mediatype></provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-24"/>
+  </releases>
+</component>

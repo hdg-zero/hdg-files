@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=io.github.hdg_zero.Files
+Exec=/usr/bin/hdg-files --gapplication-service

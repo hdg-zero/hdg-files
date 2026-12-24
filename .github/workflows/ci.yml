@@ -1,0 +1,65 @@
+name: CI
+
+# Une vérification par PR, une par fusion (elle alimente le cache). La documentation seule n'en lance aucune.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'site/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'site/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  check:
+    name: Format, Clippy & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Vérifier la cohérence des versions
+        run: scripts/check-version.sh
+
+      - name: Vérifier les scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Installer GTK et les outils de validation
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends \
+            libadwaita-1-dev libarchive-tools shared-mime-info desktop-file-utils appstream
+
+      - name: Vérifier l'intégration au bureau
+        run: |
+          desktop-file-validate packaging/arch/*.desktop
+          appstreamcli validate --no-net packaging/arch/*.metainfo.xml
+
+      - name: Installer la chaîne Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Vérifier le formatage
+        run: cargo fmt --all -- --check
+
+      - name: Vérifier Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Exécuter les tests du workspace
+        run: cargo test --workspace --locked

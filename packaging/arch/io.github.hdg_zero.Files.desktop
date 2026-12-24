@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Fichiers
+GenericName=Gestionnaire de fichiers
+Comment=Parcourir, chercher et organiser les fichiers
+Exec=hdg-files %U
+Icon=io.github.hdg_zero.Files
+Terminal=false
+StartupNotify=true
+DBusActivatable=true
+StartupWMClass=io.github.hdg_zero.Files
+Categories=System;FileTools;FileManager;GTK;
+Keywords=dossier;fichier;explorateur;nautilus;folder;manager;explore;disk;
+MimeType=inode/directory;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=Nouvelle fenêtre
+Exec=hdg-files --new-window
