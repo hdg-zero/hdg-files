@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>hdg-files, documentation interactive</title>
-<meta name="description" content="Gestionnaire de fichiers pour Arch Linux et Hyprland : annulation, copie sûre, renommage par lot, architecture et raccourcis, à manipuler.">
+<meta name="description" content="Gestionnaire de fichiers pour Arch Linux et Hyprland : annulation, copie sûre, renommage par lot, architecture et raccourcis, à manipuler.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -15,9 +15,11 @@
 <header class="top">
   <a class="brand" href="#haut"><img src="logo.svg" alt="" width="28" height="28"> hdg-files</a>
   <nav aria-label="Sections">
+    <a href="#installer">Installer</a>
     <a href="#annuler">Annuler</a>
     <a href="#copie">Copie sûre</a>
     <a href="#lot">Renommer</a>
+    <a href="#preferences">Préférences</a>
     <a href="#architecture">Architecture</a>
     <a href="#raccourcis">Raccourcis</a>
     <a href="https://github.com/hdg-zero/hdg-files">GitHub</a>
@@ -29,17 +31,23 @@
     <h1>Un gestionnaire de fichiers où tout s’annule</h1>
     <p>hdg-files reprend l’ergonomie de GNOME Fichiers sur Arch Linux et Hyprland, avec un moteur en Rust qui ne laisse ni fichier tronqué, ni fichier écrasé. Les démonstrations de cette page se manipulent.</p>
     <div class="install">
-      <code id="install-cmd">sudo pacman -U hdg-files-*-x86_64.pkg.tar.zst</code>
-      <button type="button" data-copy="install-cmd">Copier</button>
-      <a class="button" href="https://github.com/hdg-zero/hdg-files/releases/latest">Télécharger le paquet</a>
+      <a class="button primary" href="https://github.com/hdg-zero/hdg-files/releases/latest">Télécharger le paquet</a>
+      <a class="button" href="#installer">Voir l’installation</a>
     </div>
-    <img src="grille.png" width="1080" height="680" alt="Fenêtre de hdg-files : un dossier de photos en grille, deux onglets et la barre latérale">
+    <img src="grille.png" width="1080" height="680" alt="Fenêtre de hdg-files : un dossier de photos en grille, deux onglets et la barre latérale">
     <noscript><p class="note">Les démonstrations demandent JavaScript. Le même contenu existe en texte dans <a href="https://github.com/hdg-zero/hdg-files/blob/main/docs/ARCHITECTURE.md">ARCHITECTURE.md</a>.</p></noscript>
+  </section>
+
+  <section id="installer">
+    <h2>Installer, puis remplacer Nautilus</h2>
+    <p>Choisissez votre situation. Chaque commande se copie, et rien ne modifie Nautilus.</p>
+    <div class="chips" id="in-cases" role="group" aria-label="Situation"></div>
+    <ol class="guide" id="in-steps" aria-live="polite"></ol>
   </section>
 
   <section id="annuler">
     <h2>Copier, remplacer, puis revenir en arrière</h2>
-    <p>Choisissez un fichier et agissez dessus. Copiez « Rapport.odt » vers Sauvegarde pour provoquer un conflit. Le journal montre ce que l’application retient, et ce qu’une annulation inverse.</p>
+    <p>Choisissez un fichier et agissez dessus. Copiez « Rapport.odt » vers Sauvegarde pour provoquer un conflit. Le journal montre ce que l’application retient, et ce qu’une annulation inverse.</p>
     <div class="toolbar" role="toolbar" aria-label="Actions">
       <button type="button" id="sb-copy">Copier vers…</button>
       <button type="button" id="sb-move">Déplacer vers…</button>
@@ -58,7 +66,7 @@
   </section>
 
   <section id="copie">
-    <h2>Que reste-t-il si tout s’arrête ?</h2>
+    <h2>Que reste-t-il si tout s’arrête ?</h2>
     <p>Avancez dans une opération et regardez l’état du disque à chaque étape. À aucun moment un fichier incomplet ne porte un nom définitif, et il reste toujours un exemplaire entier.</p>
     <div class="chips" id="cp-cases" role="group" aria-label="Opération"></div>
     <ol class="steps" id="cp-steps"></ol>
@@ -83,9 +91,23 @@
     <p class="status" id="rn-status" aria-live="polite"></p>
   </section>
 
+  <section id="preferences">
+    <h2>Composer ses préférences</h2>
+    <p>Tout se règle dans l’application avec Ctrl+virgule. Pour vos dotfiles, composez ici le fichier : seules les valeurs différentes du défaut y figurent, car une valeur absente reprend le sien.</p>
+    <div class="split">
+      <form class="panel settings" id="pr-form"></form>
+      <div class="panel">
+        <h3>~/.config/hdg-files/config.toml</h3>
+        <pre id="pr-file" aria-live="polite"></pre>
+        <div class="toolbar"><span id="pr-copy"></span><button type="button" id="pr-reset">Revenir au défaut</button></div>
+        <p class="note">Fermez hdg-files avant de modifier ce fichier : l’application le réécrit quand une préférence change.</p>
+      </div>
+    </div>
+  </section>
+
   <section id="architecture">
     <h2>Comprendre l’architecture</h2>
-    <p>Cliquez sur un composant pour voir son rôle et ses échanges. L’interface ne lit ni n’écrit jamais de dossier elle-même : elle délègue au moteur, dans d’autres threads.</p>
+    <p>Cliquez sur un composant pour voir son rôle et ses échanges. L’interface ne lit ni n’écrit jamais de dossier elle-même : elle délègue au moteur, dans d’autres threads.</p>
     <div class="split arch">
       <div class="scroll"><svg id="ar" viewBox="0 0 720 470" role="group" aria-label="Schéma des composants"></svg></div>
       <div class="panel" id="ar-panel" aria-live="polite"></div>
@@ -101,7 +123,7 @@
 </main>
 
 <footer>
-  <p>Sources et historique : <a href="https://github.com/hdg-zero/hdg-files">dépôt</a>, <a href="https://github.com/hdg-zero/hdg-files/blob/main/CHANGELOG.md">journal des versions</a>, <a href="https://github.com/hdg-zero/hdg-files/blob/main/docs/ARCHITECTURE.md">architecture détaillée</a>.</p>
+  <p>Sources et historique : <a href="https://github.com/hdg-zero/hdg-files">dépôt</a>, <a href="https://github.com/hdg-zero/hdg-files/blob/main/CHANGELOG.md">journal des versions</a>, <a href="https://github.com/hdg-zero/hdg-files/blob/main/docs/ARCHITECTURE.md">architecture détaillée</a>.</p>
 </footer>
 </body>
 </html>

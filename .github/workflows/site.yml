@@ -1,24 +1,42 @@
 name: Site
 
+# Documentation interactive, publiée telle quelle : aucune compilation, un seul job par événement.
+# À faire une fois : Settings > Pages > Source > GitHub Actions.
 on:
   push:
     branches: [main]
-    paths: ['site/**', .github/workflows/site.yml]
+    paths: ['site/**', scripts/check-site.sh, .github/workflows/site.yml]
+  pull_request:
+    branches: [main]
+    paths: ['site/**', scripts/check-site.sh, .github/workflows/site.yml]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: site
+  group: site-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  check:
+    name: Vérifier
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Vérifier la syntaxe, les liens et l'accord avec le code
+        run: scripts/check-site.sh
+
   deploy:
     name: Publier sur GitHub Pages
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -26,6 +44,9 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Vérifier la syntaxe, les liens et l'accord avec le code
+        run: scripts/check-site.sh
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

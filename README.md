@@ -26,7 +26,7 @@
 | :--- | :--- |
 | **Rien ne se perd** | Copies, déplacements, renommages, extractions, permissions et mises à la corbeille s'annulent et se rétablissent. Un fichier remplacé va à la corbeille. |
 | **Jamais de fichier à moitié copié** | Une copie n'apparaît sous son nom définitif qu'une fois complète. Un déplacement entre deux volumes ne supprime l'original qu'après écriture sur le disque. |
-| **Gros dossiers sans attente** | Affichage dès le premier lot, tri étalé, vues recyclées. Un dossier de 100 000 fichiers est lu en 0,7 s. |
+| **Gros dossiers sans attente** | Affichage dès le premier lot, tri étalé, vues recyclées. Un dossier de 100 000 fichiers est lu en une demi-seconde. |
 | **Recherche immédiate** | Commencez à taper. Par nom sans casse ni accents, par contenu, par type et par date, sur tous les cœurs. |
 | **Vignettes isolées** | Images décodées en Rust ; vidéos et PDF traités dans `bubblewrap`, sans réseau ni accès au dossier personnel. |
 | **Fait pour Hyprland** | Thème « Verre noir » de [hdg-hyprland](https://github.com/hdg-zero/hdg-hyprland), tuiles étroites prises en charge, tout au clavier. |
@@ -175,10 +175,12 @@ scripts/package.sh dist                                  # paquet Arch et archiv
 
 | Vérification | Quand elle s'exécute |
 | :--- | :--- |
-| [CI](.github/workflows/ci.yml) : format, Clippy, tests, scripts, intégration au bureau | PR et `main`, sauf documentation seule |
+| [CI](.github/workflows/ci.yml) : format, Clippy, tests, scripts, accord du site avec le code | PR et `main`, sauf documentation seule |
 | [Audit](.github/workflows/audit.yml) : vulnérabilités, licences, provenance | Dépendances modifiées, et chaque lundi |
 | [Paquet](.github/workflows/package.yml) : construction sur Arch | Empaquetage modifié, et chaque version |
-| [Site](.github/workflows/site.yml) : GitHub Pages | `site/` modifié |
+| [Site](.github/workflows/site.yml) : contrôle, puis publication sur GitHub Pages | `site/` modifié |
+
+**Documentation interactive** : pages statiques dans `site/`, sans compilation. Ouvrez `site/index.html` pour la lire, et lancez `scripts/check-site.sh` après l'avoir modifiée. La publication demande une fois *Settings → Pages → Source → GitHub Actions*.
 
 **Publier une version** : mettre à jour `Cargo.toml`, `PKGBUILD` et `CHANGELOG.md` (contrôlés par `scripts/check-version.sh`), puis pousser le tag `vX.Y.Z`. La release contient le paquet, l'archive portable, les empreintes SHA-256 et une attestation de provenance.
 

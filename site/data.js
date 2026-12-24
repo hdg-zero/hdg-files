@@ -2,6 +2,67 @@
 
 // Contenu de la documentation interactive. L'affichage est dans app.js.
 
+/** Étapes d'installation. Une commande contient ses retours à la ligne. */
+const INSTALLS = [
+  {
+    name: "Arch Linux",
+    steps: [
+      ["Téléchargez le paquet de la dernière version, puis installez-le.", "sudo pacman -U hdg-files-*-x86_64.pkg.tar.zst"],
+      ["Au besoin, vérifiez d’abord qu’il vient bien de ce dépôt.", "gh attestation verify hdg-files-*-x86_64.pkg.tar.zst --repo hdg-zero/hdg-files"],
+      ["Ajoutez les vignettes de vidéos, si vous en voulez.", "sudo pacman -S --needed bubblewrap ffmpegthumbnailer"],
+    ],
+  },
+  {
+    name: "Sans pacman",
+    steps: [
+      ["Extrayez l’archive portable.", "tar -xzf hdg-files-*-x86_64-linux.tar.gz\ncd hdg-files-*/"],
+      ["Installez dans ~/.local, sans droits d’administrateur.", "./install.sh"],
+      ["Pour tout retirer.", "./install.sh --uninstall"],
+    ],
+  },
+  {
+    name: "Depuis les sources",
+    steps: [
+      ["Installez les dépendances.", "sudo pacman -S --needed git rust gtk4 libadwaita gvfs libarchive"],
+      ["Compilez.", "git clone https://github.com/hdg-zero/hdg-files.git\ncd hdg-files\ncargo build --release --locked"],
+      ["Installez dans ~/.local.", "scripts/install.sh"],
+    ],
+  },
+  {
+    name: "Remplacer Nautilus",
+    steps: [
+      ["Confiez les dossiers à hdg-files, ainsi que « Afficher dans le dossier » des navigateurs.", "hdg-files --set-default"],
+      ["Avec hdg-hyprland, changez la valeur dans ~/.config/hypr/programs.lua pour que Super+E l’ouvre.", "file_manager = \"hdg-files -w\""],
+    ],
+  },
+  {
+    name: "Revenir à Nautilus",
+    steps: [
+      ["Rendez-lui les dossiers.", "xdg-mime default org.gnome.Nautilus.desktop inode/directory"],
+      ["Rendez-lui « Afficher dans le dossier ».", "rm ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service"],
+    ],
+  },
+];
+
+/** Mêmes clés, valeurs et défauts que crates/hdg-files-core/src/config.rs, vérifiés par scripts/check-site.sh. */
+const SETTINGS = [
+  { key: "theme", label: "Thème", value: "verre-noir", options: { "verre-noir": "Verre noir", system: "Adwaita, selon le système" } },
+  { key: "accent", label: "Accent", value: "#9fb6c6", options: {
+    "#9fb6c6": "Ardoise", "#7fd2ff": "Isométrie", "#7fdcc6": "Ondes", "#8fb8ff": "Prisme", "#f5c58c": "Éclipse", "#f3c97a": "Aube", "#8297a6": "Noir pur" } },
+  { key: "view", label: "Affichage", value: "grid", options: { grid: "Grille", list: "Liste" } },
+  { key: "grid-zoom", label: "Taille des icônes, grille", value: 2, min: 0, max: 4 },
+  { key: "list-zoom", label: "Taille des icônes, liste", value: 1, min: 0, max: 4 },
+  { key: "sort-by", label: "Trier par", value: "name", options: { name: "Nom", modified: "Date", size: "Taille", type: "Type" } },
+  { key: "sort-descending", label: "Ordre décroissant", value: false },
+  { key: "folders-first", label: "Dossiers en premier", value: true },
+  { key: "show-hidden", label: "Fichiers cachés", value: false },
+  { key: "single-click", label: "Ouvrir d’un seul clic", value: false },
+  { key: "show-sidebar", label: "Barre latérale", value: true },
+  { key: "thumbnails", label: "Vignettes", value: "local", options: { local: "Fichiers locaux", always: "Partout", never: "Jamais" } },
+  { key: "thumbnail-max-mib", label: "Vignettes jusqu’à (Mio)", value: 50, min: 1, max: 100000 },
+  { key: "terminal", label: "Terminal (vide : automatique)", value: "" },
+];
+
 const FOLDERS = { docs: "Documents", save: "Sauvegarde", trash: "Corbeille" };
 
 const FILES = [

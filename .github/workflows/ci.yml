@@ -20,6 +20,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  # Sans informations de débogage : compilation plus courte et cache plus petit.
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
   check:
@@ -32,8 +34,11 @@ jobs:
       - name: Vérifier la cohérence des versions
         run: scripts/check-version.sh
 
-      - name: Vérifier les scripts
-        run: shellcheck scripts/*.sh
+      # D'abord ce qui échoue en quelques secondes, avant d'installer et de compiler.
+      - name: Vérifier les scripts et l'accord du site avec le code
+        run: |
+          shellcheck scripts/*.sh
+          scripts/check-site.sh
 
       - name: Installer GTK et les outils de validation
         run: |

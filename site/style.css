@@ -43,10 +43,22 @@ footer { max-width: 1120px; margin: 0 auto; padding: 28px 20px 48px; color: var(
 button, .button { font: inherit; font-size: 14px; color: var(--text); background: var(--raised); border: 1px solid var(--edge-strong); border-radius: 999px; padding: 7px 15px; cursor: pointer; text-decoration: none; }
 button:hover, .button:hover { background: var(--hover); }
 button:disabled { color: var(--text-3); cursor: default; background: transparent; }
-button.primary, button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--ink); }
+button.primary, .button.primary, button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--ink); }
 
 .install { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.install code { background: var(--card); border: 1px solid var(--edge); border-radius: 999px; padding: 8px 16px; overflow-x: auto; max-width: 100%; white-space: nowrap; }
+
+.guide { margin: 0; padding: 0; list-style: none; counter-reset: guide; display: grid; gap: 14px; }
+.guide li { counter-increment: guide; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 6px 10px; }
+.guide li::before { content: counter(guide); color: var(--accent); font-weight: 600; }
+.guide p { margin: 0; }
+.command { grid-column: 2; display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--edge); border-radius: var(--radius); padding: 10px 10px 10px 16px; }
+.command pre { flex: 1; min-width: 0; margin: 0; overflow-x: auto; }
+
+.settings { display: grid; gap: 10px; align-content: start; }
+.settings label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; font-size: 14.5px; }
+.settings select, .settings input:not([type="checkbox"]) { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--edge-strong); border-radius: 10px; padding: 5px 10px; width: 190px; max-width: 100%; }
+.settings input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
+#pr-file { margin: 0 0 14px; min-height: 9em; overflow-x: auto; line-height: 1.7; color: var(--accent); }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
 .steps { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 0 0 14px; padding: 0; counter-reset: step; }
@@ -54,13 +66,11 @@ button.primary, button[aria-pressed="true"] { background: var(--accent); border-
 .steps button::before { counter-increment: step; content: counter(step) ". "; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px; }
 .split.arch { grid-template-columns: minmax(0, 1.9fr) minmax(260px, 1fr); }
-.panel, .terminal { background: var(--card); border: 1px solid var(--edge); border-radius: var(--radius); padding: 18px; margin: 0; }
+.panel { background: var(--card); border: 1px solid var(--edge); border-radius: var(--radius); padding: 18px; margin: 0; }
 .panel p { color: var(--text-2); margin: 0 0 12px; }
 .panel dl { margin: 0; display: grid; gap: 10px; font-size: 14px; }
 .panel dt { color: var(--text-3); }
 .panel dd { margin: 0; }
-.terminal { min-height: 190px; overflow-x: auto; line-height: 1.55; white-space: pre; }
-.terminal .ok { color: var(--ok); } .terminal .ko { color: var(--danger); } .terminal .cmd { color: var(--accent); }
 .pager { display: flex; gap: 8px; margin-top: 14px; }
 
 .scroll { overflow-x: auto; }

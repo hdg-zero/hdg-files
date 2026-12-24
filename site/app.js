@@ -13,11 +13,12 @@ function press(group, active) {
   for (const button of group) button.setAttribute("aria-pressed", String(button === active));
 }
 
+/** `text` peut être une fonction, lue au moment du clic. */
 function copyButton(text) {
   const button = el("button", { type: "button", textContent: "Copier" });
   button.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
       button.textContent = "Copié";
     } catch {
       button.textContent = "Copie refusée";
@@ -31,6 +32,66 @@ function copyButton(text) {
 function splitName(name) {
   const match = name.match(/^(.+?)((?:\.tar)?\.[^.\s]+)$/);
   return match ? [match[1], match[2]] : [name, ""];
+}
+
+// --- Installation ---
+
+function initInstall() {
+  const show = (item, button) => {
+    press(chips, button);
+    $("in-steps").replaceChildren(...item.steps.map(([text, command]) => el("li", {},
+      el("p", { textContent: text }),
+      el("div", { className: "command" }, el("pre", { textContent: command }), copyButton(command)))));
+  };
+  const chips = INSTALLS.map((item) => {
+    const button = el("button", { type: "button", textContent: item.name });
+    button.addEventListener("click", () => show(item, button));
+    return button;
+  });
+  $("in-cases").append(...chips);
+  show(INSTALLS[0], chips[0]);
+}
+
+// --- Préférences ---
+
+function initSettings() {
+  const inputs = SETTINGS.map((setting) => {
+    let input;
+    if (setting.options) {
+      input = el("select", {}, ...Object.entries(setting.options).map(([value, textContent]) => el("option", { value, textContent })));
+    } else if (typeof setting.value === "boolean") {
+      input = el("input", { type: "checkbox" });
+    } else if (typeof setting.value === "number") {
+      input = el("input", { type: "number", min: setting.min, max: setting.max });
+    } else {
+      input = el("input", { type: "text", autocomplete: "off", spellcheck: false });
+    }
+    $("pr-form").append(el("label", {}, el("span", { textContent: setting.label }), input));
+    return input;
+  });
+  const read = (setting, input) => {
+    if (typeof setting.value === "boolean") return input.checked;
+    if (typeof setting.value !== "number") return input.value;
+    const number = Math.trunc(Number(input.value));
+    return input.value === "" ? setting.value : Math.min(setting.max, Math.max(setting.min, number));
+  };
+  const reset = () => SETTINGS.forEach((setting, i) => {
+    if (typeof setting.value === "boolean") inputs[i].checked = setting.value;
+    else inputs[i].value = setting.value;
+  });
+  // Une chaîne JSON sans caractère de contrôle est aussi une chaîne TOML valide.
+  const file = () => SETTINGS
+    .map((setting, i) => [setting, read(setting, inputs[i])])
+    .filter(([setting, value]) => value !== setting.value)
+    .map(([setting, value]) => `${setting.key} = ${JSON.stringify(value)}\n`)
+    .join("");
+  const draw = () => { $("pr-file").textContent = file() || "# Valeurs par défaut : aucun fichier n’est nécessaire.\n"; };
+  $("pr-form").addEventListener("input", draw);
+  $("pr-form").addEventListener("submit", (event) => event.preventDefault());
+  $("pr-reset").addEventListener("click", () => { reset(); draw(); });
+  $("pr-copy").replaceWith(copyButton(() => $("pr-file").textContent));
+  reset();
+  draw();
 }
 
 // --- Annulation ---
@@ -368,9 +429,8 @@ function initCommands() {
   apply();
 }
 
-for (const button of document.querySelectorAll("[data-copy]")) {
-  button.replaceWith(copyButton($(button.dataset.copy).textContent));
-}
+initInstall();
+initSettings();
 initSandbox();
 initCopies();
 initRename();
