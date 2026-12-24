@@ -45,7 +45,7 @@ toast { background: #0c1013; border: 1px solid #2b333a; }
 .files-grid > child:selected:hover, .files-list > listview > row:selected:hover { background: alpha(@ACCENT@, .27); }
 
 .sidebar-list row:hover { background: #0c1013; }
-.sidebar-list row:selected { background: #11171c; box-shadow: inset 2px 0 0 @ACCENT@; color: #eef1f4; }
+.sidebar-list row:selected { background: #11171c; color: #eef1f4; }
 .sidebar-list row image { color: #9aa6b0; }
 .sidebar-list row:selected image { color: @ACCENT@; }
 
