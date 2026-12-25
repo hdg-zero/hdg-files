@@ -8,7 +8,7 @@ use gio::prelude::*;
 use ignore::{WalkBuilder, WalkState};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::entry::Entry;
+use crate::entry::{Entry, is_one_of};
 use crate::error::{Result, check};
 use crate::listing;
 use crate::ops::native_path;
@@ -62,7 +62,7 @@ impl Category {
                     || entry.content_type.starts_with("application/vnd.oasis.opendocument")
                     || entry.content_type.starts_with("application/vnd.openxmlformats")
                     || entry.content_type.starts_with("application/vnd.ms-")
-                    || matches!(entry.content_type.as_str(), "text/plain" | "text/markdown")
+                    || is_one_of(&entry.content_type, &["text/plain", "text/markdown"])
             }
         }
     }

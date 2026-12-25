@@ -49,6 +49,15 @@ pub struct Details {
     pub group: String,
 }
 
+/// `content_type` est-il l'un de `known` ?
+///
+/// Un même format change de nom d'une version de shared-mime-info à l'autre, l'ancien devenant un
+/// alias : la comparaison exacte ne sert que de raccourci.
+pub(crate) fn is_one_of(content_type: &str, known: &[&str]) -> bool {
+    known.contains(&content_type)
+        || known.iter().any(|known| gio::content_type_equals(content_type, known))
+}
+
 impl Entry {
     pub fn is_dir(&self) -> bool {
         self.kind == Kind::Directory

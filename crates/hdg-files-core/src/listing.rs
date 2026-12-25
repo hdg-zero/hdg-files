@@ -211,7 +211,9 @@ mod tests {
         assert_eq!(all.len(), 6);
         assert_eq!(get("dossier").kind, Kind::Directory);
         assert_eq!(get("a.txt").size, 7);
-        assert_eq!(get("script").content_type, "application/x-shellscript");
+        // Le nom exact dépend de la version de shared-mime-info.
+        let script = &get("script").content_type;
+        assert!(gio::content_type_equals(script, "application/x-shellscript"), "{script}");
         assert!(get(".caché").hidden);
         assert_eq!(get("cassé").kind, Kind::BrokenLink);
         assert!(get("lien").is_dir() && get("lien").is_symlink);

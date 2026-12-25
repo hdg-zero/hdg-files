@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use md5::{Digest, Md5};
 
+use crate::entry::is_one_of;
 use crate::error::{Error, Result};
 use crate::fsutil;
 
@@ -57,7 +58,7 @@ impl Size {
 
 /// Le type a-t-il une chance d'avoir une vignette ?
 pub fn supported(content_type: &str) -> bool {
-    NATIVE_TYPES.contains(&content_type) || external_for(content_type).is_some()
+    is_one_of(content_type, &NATIVE_TYPES) || external_for(content_type).is_some()
 }
 
 /// Lit la vignette en cache si elle est à jour, sinon la crée et l'enregistre.
@@ -84,7 +85,7 @@ pub fn load(
     if read_cached(&failed, modified).is_some() {
         return Err(Error::msg("Vignette impossible"));
     }
-    let created = if NATIVE_TYPES.contains(&content_type) {
+    let created = if is_one_of(content_type, &NATIVE_TYPES) {
         decode(path, size.pixels())
     } else {
         match external_for(content_type) {

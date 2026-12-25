@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use gio::prelude::*;
 
+use crate::entry::is_one_of;
 use crate::error::{Error, Result, check};
 use crate::ops::{Failure, Observer, Outcome, Progress, Step, native_path};
 use crate::{fsutil, names};
@@ -63,7 +64,7 @@ const ARCHIVE_TYPES: [&str; 30] = [
 ];
 
 pub fn is_archive(content_type: &str) -> bool {
-    ARCHIVE_TYPES.contains(&content_type)
+    is_one_of(content_type, &ARCHIVE_TYPES)
 }
 
 /// Un flux compressé seul (`journal.gz`) n'est pas une archive : bsdtar le lit en mode `raw`.
