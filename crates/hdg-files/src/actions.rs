@@ -9,6 +9,7 @@ use hdg_files_core::ops::{self, Mode, native_path};
 use hdg_files_core::{Entry, trash};
 
 use crate::clipboard::{self, Content};
+use crate::host::Host;
 use crate::location::Location;
 use crate::page::{self, Page};
 use crate::window::Window;

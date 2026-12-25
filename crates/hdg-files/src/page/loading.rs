@@ -34,8 +34,8 @@ impl Page {
         self.columns.adapt(&location, false);
         self.start(move |cancel, emit| read(&location, cancel, emit));
         self.watch();
-        if let Some(window) = self.window() {
-            window.page_changed(self);
+        if let Some(host) = self.host() {
+            host.page_changed(self);
         }
     }
 
@@ -73,8 +73,8 @@ impl Page {
             }
             None => return,
         }
-        if let Some(window) = self.window() {
-            window.page_changed(self);
+        if let Some(host) = self.host() {
+            host.page_changed(self);
         }
     }
 
@@ -207,7 +207,7 @@ impl Page {
     fn mount(self: &Rc<Self>) {
         let Some(folder) = self.location().folder().cloned() else { return };
         self.stack.set_visible_child_name("loading");
-        let operation = gtk::MountOperation::new(self.window().as_ref().map(|w| &w.widget));
+        let operation = gtk::MountOperation::new(self.host().map(|h| h.toplevel()).as_ref());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let result = folder

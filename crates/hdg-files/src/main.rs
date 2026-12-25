@@ -6,6 +6,7 @@ mod clipboard;
 mod dbus;
 mod default_app;
 mod dialogs;
+mod host;
 mod icons;
 mod item;
 mod jobs;

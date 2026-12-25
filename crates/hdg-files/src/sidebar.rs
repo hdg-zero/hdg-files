@@ -1,16 +1,16 @@
 //! Barre latérale : emplacements, signets, volumes et opérations en cours.
 
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use hdg_files_core::trash;
 
 use crate::app;
+use crate::host::{Host, HostRef};
 use crate::location::{Location, USER_DIRS, folder_icon};
 use crate::page::{self, accept_drops};
-use crate::window::Window;
 use crate::{jobs, launch};
 
 /// Ce qu'ouvre une ligne.
@@ -28,7 +28,7 @@ pub struct Sidebar {
     jobs_box: gtk::Box,
     list: gtk::ListBox,
     rows: RefCell<Vec<(gtk::ListBoxRow, Target)>>,
-    window: RefCell<Weak<Window>>,
+    host: HostRef,
     rebuild_pending: Cell<bool>,
 }
 
@@ -60,7 +60,7 @@ impl Sidebar {
             jobs_box,
             list,
             rows: RefCell::default(),
-            window: RefCell::default(),
+            host: HostRef::default(),
             rebuild_pending: Cell::new(false),
         });
         let weak = Rc::downgrade(&sidebar);
@@ -75,8 +75,8 @@ impl Sidebar {
         sidebar
     }
 
-    pub fn set_window(self: &Rc<Self>, window: &Rc<Window>) {
-        self.window.replace(Rc::downgrade(window));
+    pub fn set_host(self: &Rc<Self>, host: &Rc<dyn Host>) {
+        self.host.set(host);
         self.build();
     }
 
@@ -94,7 +94,7 @@ impl Sidebar {
             if let Some(sidebar) = weak.upgrade() {
                 sidebar.rebuild_pending.set(false);
                 sidebar.build();
-                let page = sidebar.window.borrow().upgrade().and_then(|w| w.page());
+                let page = sidebar.host.get().and_then(|h| h.page());
                 if let Some(page) = page {
                     sidebar.select(&page.location());
                 }
@@ -123,7 +123,10 @@ impl Sidebar {
         }
         let icon =
             if trash::is_empty() { "user-trash-symbolic" } else { "user-trash-full-symbolic" };
-        self.add("Corbeille", icon, Target::Place(Location::Trash), None);
+        // Le sélecteur n'offre pas un fichier supprimé à une application.
+        if self.host.manager().is_some() {
+            self.add("Corbeille", icon, Target::Place(Location::Trash), None);
+        }
 
         let bookmarks = state.bookmarks.borrow().clone();
         if !bookmarks.is_empty() {
@@ -201,21 +204,23 @@ impl Sidebar {
             Target::Place(Location::Trash) => self.accept_trash(&row),
             Target::Place(Location::Folder(file)) | Target::Bookmark(file) => {
                 row.set_tooltip_text(Some(&Location::Folder(file.clone()).text()));
-                accept_drops(&row, file.clone(), self.window.borrow().clone());
+                accept_drops(&row, file.clone(), self.host.clone());
             }
-            Target::Mount(mount) => accept_drops(&row, mount.root(), self.window.borrow().clone()),
+            Target::Mount(mount) => accept_drops(&row, mount.root(), self.host.clone()),
             _ => {}
         }
-        self.add_clicks(&row, &target);
+        if self.host.manager().is_some() {
+            self.add_clicks(&row, &target);
+        }
         self.list.append(&row);
         self.rows.borrow_mut().push((row, target));
     }
 
     fn accept_trash(&self, row: &gtk::ListBoxRow) {
         let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::MOVE);
-        let window = self.window.borrow().clone();
+        let host = self.host.clone();
         target.connect_drop(move |_, value, _, _| {
-            match (window.upgrade(), value.get::<gdk::FileList>()) {
+            match (host.manager(), value.get::<gdk::FileList>()) {
                 (Some(window), Ok(list)) => {
                     jobs::trash(&window, list.files());
                     true
@@ -227,7 +232,7 @@ impl Sidebar {
     }
 
     fn unmount_button(self: &Rc<Self>, mount: &gio::Mount) -> Option<gtk::Button> {
-        if !mount.can_unmount() && !mount.can_eject() {
+        if self.host.manager().is_none() || !mount.can_unmount() && !mount.can_eject() {
             return None;
         }
         let button = gtk::Button::builder()
@@ -247,7 +252,7 @@ impl Sidebar {
     }
 
     fn unmount(self: &Rc<Self>, mount: gio::Mount) {
-        let Some(window) = self.window.borrow().upgrade() else { return };
+        let Some(window) = self.host.manager() else { return };
         // Un onglet ouvert sur le volume le garderait occupé.
         let root = mount.root();
         for page in app::state().pages.borrow().clone() {
@@ -275,32 +280,31 @@ impl Sidebar {
     }
 
     fn open(self: &Rc<Self>, target: &Target, new_tab: bool) {
-        let Some(window) = self.window.borrow().upgrade() else { return };
-        let go = move |window: &Rc<Window>, location: Location| {
-            if new_tab {
+        let Some(host) = self.host.get() else { return };
+        let go = move |host: Rc<dyn Host>, location: Location| match Rc::clone(&host).manager() {
+            Some(window) if new_tab => {
                 window.add_tab(location, false);
-            } else {
-                window.go(location);
             }
+            _ => host.navigate(location),
         };
         match target {
-            Target::Place(location) => go(&window, location.clone()),
-            Target::Bookmark(file) => go(&window, Location::for_file(file.clone())),
-            Target::Mount(mount) => go(&window, Location::Folder(mount.default_location())),
+            Target::Place(location) => go(host, location.clone()),
+            Target::Bookmark(file) => go(host, Location::for_file(file.clone())),
+            Target::Mount(mount) => go(host, Location::Folder(mount.default_location())),
             Target::Volume(volume) => {
                 let volume = volume.clone();
-                let operation = gtk::MountOperation::new(Some(&window.widget));
+                let operation = gtk::MountOperation::new(Some(&host.toplevel()));
                 glib::spawn_future_local(async move {
                     let mounted =
                         volume.mount_future(gio::MountMountFlags::NONE, Some(&operation)).await;
                     match mounted {
                         Err(e) if e.matches(gio::IOErrorEnum::FailedHandled) => {}
                         Err(e) if !e.matches(gio::IOErrorEnum::AlreadyMounted) => {
-                            window.toast(&format!("Montage impossible : {}", e.message()));
+                            host.toast(&format!("Montage impossible : {}", e.message()));
                         }
                         _ => {
                             if let Some(mount) = volume.get_mount() {
-                                go(&window, Location::Folder(mount.default_location()));
+                                go(host, Location::Folder(mount.default_location()));
                             }
                         }
                     }
@@ -362,8 +366,7 @@ impl Sidebar {
                 }
                 if launch::has_hdg_disk() && mount.root().path().is_some() {
                     let analyse = on(|s, t| {
-                        if let (Target::Mount(mount), Some(window)) =
-                            (t, s.window.borrow().upgrade())
+                        if let (Target::Mount(mount), Some(window)) = (t, s.host.manager())
                             && let Some(path) = mount.root().path()
                         {
                             launch::hdg_disk(&window, &path);

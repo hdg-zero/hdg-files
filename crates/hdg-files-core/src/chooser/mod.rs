@@ -12,7 +12,6 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use gio::prelude::*;
-use glib::variant::ToVariant;
 use glib::{Variant, VariantTy};
 
 pub use filter::Filter;
@@ -371,6 +370,8 @@ pub fn empty_results() -> Variant {
 
 #[cfg(test)]
 mod tests {
+    use glib::variant::ToVariant;
+
     use super::*;
 
     fn dict(entries: &[(&str, Variant)]) -> Variant {
