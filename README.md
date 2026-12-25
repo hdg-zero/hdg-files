@@ -14,7 +14,7 @@
 ![GTK](https://img.shields.io/badge/GTK-4-8297a6?style=flat-square&labelColor=000000&logo=gtk&logoColor=white)
 ![Licence](https://img.shields.io/badge/Licence-MIT%20%2F%20Apache--2.0-8297a6?style=flat-square&labelColor=000000)
 
-**[Documentation interactive](https://hdg-zero.github.io/hdg-files/)** · [Installer](#installer) · [Remplacer Nautilus](#remplacer-nautilus) · [Utiliser](#utiliser) · [Fonctionnement](#fonctionnement) · [Développer](#développer)
+**[Documentation interactive](https://hdg-zero.github.io/hdg-files/)** · [Installer](#installer) · [Remplacer Nautilus](#remplacer-nautilus) · [Sélecteur de fichiers](#sélecteur-de-fichiers) · [Utiliser](#utiliser) · [Fonctionnement](#fonctionnement) · [Développer](#développer)
 
 <img src="docs/images/grille.png" alt="Vue en grille d'un dossier de photos, avec onglets et barre latérale" width="900" />
 
@@ -48,6 +48,7 @@ L'origine du fichier se vérifie avec `gh attestation verify <fichier> --repo hd
 | `bubblewrap` et `ffmpegthumbnailer` | Vignettes des vidéos |
 | `gvfs-smb`, `gvfs-mtp`, `gvfs-gphoto2` | Partages Windows, téléphones, appareils photo |
 | `inter-font`, `ttf-jetbrains-mono-nerd` | Polices du thème « Verre noir » |
+| `xdg-desktop-portal` | [Sélecteur de fichiers](#sélecteur-de-fichiers) des autres applications |
 | [`hdg-disk`](https://github.com/hdg-zero/hdg-disk) | « Analyser avec hdg-disk » dans le menu d'un dossier |
 
 ### Sans pacman
@@ -92,6 +93,51 @@ rm ~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service
 
 </details>
 
+## Sélecteur de fichiers
+
+hdg-files peut aussi remplacer la fenêtre « Ouvrir » et « Enregistrer sous » des navigateurs, des applications Flatpak et de toutes celles qui passent par le portail XDG.
+
+<img src="docs/images/selecteur.png" alt="Enregistrer une image depuis un navigateur : dossiers, nom et type de fichier" width="720" />
+
+```bash
+hdg-files --set-portal
+systemctl --user daemon-reload && systemctl --user restart xdg-desktop-portal.service
+```
+
+La seconde commande applique le changement ; elle interrompt un partage d'écran en cours. `--set-portal` ne modifie que la ligne du sélecteur dans `~/.config/xdg-desktop-portal/` : la capture d'écran reste à Hyprland, et `xdg-desktop-portal-gtk` reste installé pour les autres services.
+
+| Touches | Effet |
+| :--- | :--- |
+| <kbd>Entrée</kbd> ou double clic | Ouvrir le dossier, ou valider le fichier |
+| <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> | Valider ; pour un dossier, celui qui est affiché ou sélectionné |
+| <kbd>Échap</kbd> | Annuler |
+
+Le sélecteur ne crée, ne remplace et ne supprime aucun fichier : il rend une adresse à l'application. Rien ne s'y supprime ni ne s'y renomme.
+
+<details>
+<summary>Revenir au sélecteur précédent</summary>
+
+```bash
+hdg-files --unset-portal
+systemctl --user daemon-reload && systemctl --user restart xdg-desktop-portal.service
+```
+
+</details>
+
+<details>
+<summary>Une application garde son ancienne fenêtre</summary>
+
+Chaque application choisit de passer ou non par le portail :
+
+- **Flatpak** : toujours.
+- **Chromium et dérivés** : si le portail répond, sauf avec la variable `NO_CHROME_XDG_PORTAL_FILE_DIALOG`.
+- **Firefox** : par défaut depuis la version 149 ; avant, mettre `widget.use-xdg-desktop-portal.file-picker` à `1` dans `about:config`.
+- **GTK 4** hors Flatpak : selon l'application et la version de GTK ; `GDK_DEBUG=portals` le force.
+
+Installé dans `~/.local`, hdg-files n'est vu que par `xdg-desktop-portal` 1.21 ou plus récent. Le journal du portail dit quel sélecteur il retient : `journalctl --user -u xdg-desktop-portal`.
+
+</details>
+
 ## Utiliser
 
 | Touches | Effet | Touches | Effet |
@@ -123,6 +169,8 @@ hdg-files [OPTIONS] [EMPLACEMENT]...
   -s, --select       Ouvre le dossier parent et sélectionne l'élément
   -q, --quit         Ferme toutes les fenêtres
       --set-default  Définit hdg-files comme gestionnaire par défaut
+      --set-portal   Confie à hdg-files le choix des fichiers des autres applications
+      --unset-portal Rend ce choix au sélecteur précédent
 ```
 
 Un emplacement est un chemin ou une adresse : `smb://serveur/partage`, `sftp://hôte`, `trash:///`, `recent:///`. Les préférences (<kbd>Ctrl</kbd>+<kbd>,</kbd>) sont dans `~/.config/hdg-files/config.toml`. `HDG_FILES_LOG=debug` détaille le journal.
@@ -158,7 +206,7 @@ Le détail, avec les garanties de chaque opération et leurs limites, est dans [
 
 - Interface en français uniquement.
 - Archives chiffrées non prises en charge.
-- La fenêtre « Ouvrir un fichier » des autres applications reste celle du portail installé (`xdg-desktop-portal-gtk`).
+- Sélecteur de fichiers : les emplacements distants sans chemin local (GVfs sans FUSE) sont signalés, mais pas transmis à l'application.
 - L'annulation est conservée tant que l'application tourne, pas d'une session à l'autre.
 - Une suppression définitive et le vidage de la corbeille ne s'annulent pas ; une confirmation est demandée.
 
@@ -169,13 +217,14 @@ cargo run -p hdg-files                                   # lancer
 cargo test --workspace                                   # tests
 cargo clippy --workspace --all-targets -- -D warnings    # analyse
 cargo bench -p hdg-files-core                            # mesures du moteur
+scripts/test-portal.sh                                   # sélecteur de fichiers, sans écran (sway, wtype)
 scripts/demo-home.sh /tmp/demo                           # dossier de démonstration
 scripts/package.sh dist                                  # paquet Arch et archive portable
 ```
 
 | Vérification | Quand elle s'exécute |
 | :--- | :--- |
-| [CI](.github/workflows/ci.yml) : format, Clippy, tests, scripts, accord du site avec le code | PR et `main`, sauf documentation seule |
+| [CI](.github/workflows/ci.yml) : format, Clippy, tests, sélecteur de fichiers, scripts, accord du site avec le code | PR et `main`, sauf documentation seule |
 | [Audit](.github/workflows/audit.yml) : vulnérabilités, licences, provenance | Dépendances modifiées, et chaque lundi |
 | [Paquet](.github/workflows/package.yml) : construction sur Arch | Empaquetage modifié, et chaque version |
 | [Site](.github/workflows/site.yml) : contrôle, puis publication sur GitHub Pages | `site/` modifié |

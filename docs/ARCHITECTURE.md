@@ -11,6 +11,7 @@ La [documentation interactive](https://hdg-zero.github.io/hdg-files/) présente 
 - [Recherche](#recherche)
 - [Vignettes et fichiers non fiables](#vignettes-et-fichiers-non-fiables)
 - [Intégration au bureau](#intégration-au-bureau)
+- [Sélecteur de fichiers](#sélecteur-de-fichiers)
 - [Tests et mesures](#tests-et-mesures)
 - [Chaîne de publication](#chaîne-de-publication)
 
@@ -36,6 +37,7 @@ flowchart TB
         jobs["jobs.rs<br>file des opérations, conflits, messages"]
         thumbs["thumbs.rs<br>file des vignettes visibles"]
         dbus["dbus.rs<br>FileManager1"]
+        portal["portal/<br>sélecteur, dans son propre processus"]
     end
     subgraph core["hdg-files-core (threads de travail)"]
         listing["listing.rs"]
@@ -44,10 +46,12 @@ flowchart TB
         trash["trash.rs"]
         archive["archive.rs"]
         thumbnail["thumbnail.rs"]
+        chooser["chooser/, portals_conf.rs<br>demandes du portail, activation"]
         fsutil["fsutil.rs<br>reflink, renommage atomique"]
     end
     dbus --> app --> window --> page
     window --> jobs
+    portal --> page & chooser
     page --> listing & search & thumbs
     thumbs --> thumbnail
     jobs --> ops & archive
@@ -184,11 +188,57 @@ Sans `bubblewrap`, les programmes externes ne sont pas lancés du tout. Par déf
 | `~/.config/user-dirs.dirs` | Dossiers Documents, Images… de la barre latérale |
 | `~/.config/hdg-files/config.toml` | Préférences. Un fichier illisible est gardé en `config.toml.bak` |
 | `~/.local/share/hdg-files/starred` | Favoris |
+| `org.freedesktop.impl.portal.desktop.hdg_files` | Nom D-Bus du [sélecteur de fichiers](#sélecteur-de-fichiers) |
+| `~/.local/state/hdg-files/portal.toml` | Taille, affichage et derniers dossiers du sélecteur |
 
 Le paquet n'installe pas de service `org.freedesktop.FileManager1` dans `/usr/share`, car Nautilus en fournit un et D-Bus choisirait au hasard. `hdg-files --set-default` écrit ce service dans le dossier personnel, qui est prioritaire.
 
+## Sélecteur de fichiers
+
+hdg-files implémente la partie `FileChooser` du portail XDG. Les applications ne parlent jamais à hdg-files : `xdg-desktop-portal` reçoit leur demande, choisit le programme qui affiche la fenêtre et contrôle la réponse.
+
+```mermaid
+sequenceDiagram
+    participant A as Application
+    participant X as xdg-desktop-portal
+    participant S as hdg-files --portal-service
+    A->>X: OpenFile, SaveFile ou SaveFiles
+    X->>S: même demande, avec app_id et handle
+    Note over S: lancé par D-Bus si besoin
+    S->>S: une fenêtre par demande
+    alt l'application abandonne
+        X->>S: Request.Close(handle)
+        S-->>X: 2
+    else l'utilisateur répond
+        S-->>X: 0 et les adresses file://, ou 1
+    end
+    X-->>A: Response, par le portail de documents pour un Flatpak
+    Note over S: arrêt après 5 minutes sans demande
+```
+
+| Choix | Raison |
+| :--- | :--- |
+| Processus séparé, lancé par D-Bus | Une panne du sélecteur ne ferme pas le gestionnaire de fichiers. Aucune mémoire occupée sans demande. |
+| Même `Page`, même barre latérale et même barre de chemin | Le trait `Host` relie une page à sa fenêtre. Dans le sélecteur, les actions qui suppriment, déplacent ou renomment n'existent pas, au lieu d'être masquées. |
+| Sans `GtkApplication`, portails coupés pour GTK et libadwaita | `xdg-desktop-portal` attend ce service pour démarrer. Une bibliothèque qui interrogerait le portail à ce moment bloquerait les deux jusqu'au délai de D-Bus. |
+| `portal.toml` séparé de `config.toml` | Deux processus n'écrivent pas le même fichier. Thème et fichiers cachés viennent de `config.toml`, relu à chaque demande. |
+| Activation par `--set-portal`, jamais implicite | Un fichier `portals.conf` personnel remplace celui du système : la ligne `default` y est recopiée, pour garder la capture d'écran. |
+
+**Une demande n'est pas de confiance.** Elle peut venir d'un Flatpak.
+
+- Une option absente, inconnue ou mal typée est ignorée ; elle ne fait pas échouer la demande.
+- `current_name` et `files` sont des noms : `/`, `.`, `..` et l'octet nul sont refusés. `SaveFiles` remplace un nom refusé par « Sans nom », car le portail attend autant d'adresses que de noms, dans le même ordre.
+- Titre, bouton, filtres et choix sont affichés sans balisage, nettoyés et raccourcis. Leur nombre est limité, comme celui des fenêtres ouvertes (20).
+- La fenêtre indique l'application d'après son `app_id`, transmis par le portail. Une application hors Flatpak peut ne pas en avoir.
+- Seul l'auteur d'une demande peut la fermer par `Close`.
+
+Le sélecteur n'écrit jamais le fichier choisi. Entre sa réponse et l'écriture, un autre programme peut créer ce fichier : la confirmation de remplacement porte sur l'état du disque au moment de valider.
+
+**Où le portail cherche.** `~/.config/xdg-desktop-portal/hyprland-portals.conf` l'emporte sur `portals.conf` et sur les fichiers du système ; un seul fichier est lu. Les `.portal` de `/usr/share` sont lus par toutes les versions, ceux de `~/.local/share` depuis `xdg-desktop-portal` 1.21. La valeur `hdg-files;gtk` est une préférence au démarrage : `gtk` sert si `hdg-files.portal` est absent, pas si hdg-files échoue.
+
 ## Tests et mesures
 
+- `scripts/test-portal.sh` : le sélecteur piloté au clavier dans une session `sway` sans écran, sur un bus D-Bus privé (ouvrir, enregistrer, annuler, `Close`, demandes simultanées, appelant disparu), puis à travers le vrai `xdg-desktop-portal`.
 - `crates/hdg-files-core/tests/ops.rs` : scénarios complets sur de vrais dossiers (conflits, fusion, volumes différents, arrêt en cours de route), chacun annulé puis rétabli, avec comparaison de l'arborescence.
 - Tests unitaires des noms, du tri, de la corbeille, des vignettes, des préférences, de la recherche et du presse-papiers.
 - Le test de déplacement entre volumes utilise `/dev/shm` et s'ignore s'il est absent.
@@ -209,7 +259,7 @@ Le cache du noyau est chaud et ces valeurs dépendent de la machine : elles serv
 
 ```mermaid
 flowchart LR
-    pr[Pull request] --> ci["CI<br>format, Clippy, tests"]
+    pr[Pull request] --> ci["CI<br>format, Clippy, tests, sélecteur"]
     pr -. "si packaging/ change" .-> pkg
     pr -. "si les dépendances changent" .-> audit[cargo-deny]
     week[Chaque lundi] --> audit

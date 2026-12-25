@@ -1,6 +1,6 @@
 # Maintainer: hdg-zero
 pkgname=hdg-files
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland : rapide, annulable, proche de GNOME Fichiers"
 arch=('x86_64')
@@ -17,6 +17,7 @@ optdepends=(
     'gvfs-gphoto2: appareils photo'
     'inter-font: police de l'\''interface'
     'ttf-jetbrains-mono-nerd: police des chemins'
+    'xdg-desktop-portal: sélecteur de fichiers des autres applications'
     'xdg-terminal-exec: terminal par défaut'
     'hdg-disk: analyse de l'\''espace occupé par un dossier'
 )
