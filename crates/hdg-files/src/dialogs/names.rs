@@ -15,7 +15,7 @@ use crate::window::Window;
 
 /// Demande un nom ; le bouton reste inactif tant qu'il est refusé ou déjà pris.
 async fn ask(
-    window: &Rc<Window>,
+    parent: &impl IsA<gtk::Widget>,
     title: &str,
     accept: &str,
     initial: &str,
@@ -62,18 +62,24 @@ async fn ask(
         move || entry.select_region(0, stem as i32)
     ));
 
-    let accepted = dialog.choose_future(Some(&window.widget)).await == "accept";
+    let accepted = dialog.choose_future(Some(parent)).await == "accept";
     accepted.then(|| full_name(entry.text().trim()))
+}
+
+/// Demande le nom d'un nouveau dossier, absent de `taken`.
+pub async fn ask_folder_name(
+    parent: &impl IsA<gtk::Widget>,
+    taken: HashSet<String>,
+) -> Option<String> {
+    let initial = names::free_name("Nouveau dossier", true, |n| taken.contains(n));
+    ask(parent, "Nouveau dossier", "Créer", &initial, taken, None, str::to_owned).await
 }
 
 pub fn new_folder(window: &Rc<Window>, page: &Rc<Page>) {
     let Some(parent) = page.location().folder().cloned() else { return };
     let (window, taken) = (Rc::clone(window), page.names());
-    let initial = names::free_name("Nouveau dossier", true, |n| taken.contains(n));
     glib::spawn_future_local(async move {
-        let name =
-            ask(&window, "Nouveau dossier", "Créer", &initial, taken, None, str::to_owned).await;
-        if let Some(name) = name {
+        if let Some(name) = ask_folder_name(&window.widget, taken).await {
             jobs::create(&window, format!("création de « {name} »"), move || {
                 ops::create_dir(&parent, &name)
             });
@@ -108,7 +114,8 @@ pub fn new_document(window: &Rc<Window>, page: &Rc<Page>) {
             _ => text.to_owned(),
         };
         let name =
-            ask(&window, "Nouveau document", "Créer", &initial, taken, extra, full_name).await;
+            ask(&window.widget, "Nouveau document", "Créer", &initial, taken, extra, full_name)
+                .await;
         let Some(name) = name else { return };
         let template =
             (choice.selected() as usize).checked_sub(1).and_then(|i| templates.get(i)).cloned();
@@ -261,7 +268,8 @@ pub fn compress(window: &Rc<Window>, page: &Rc<Page>) {
             format!("{text}{}", archive::FORMATS[choice.selected() as usize].extension)
         };
         let extra = Some(format.upcast_ref::<gtk::Widget>());
-        let name = ask(&window, "Créer une archive", "Créer", &base, taken, extra, full_name).await;
+        let name =
+            ask(&window.widget, "Créer une archive", "Créer", &base, taken, extra, full_name).await;
         if let Some(name) = name {
             jobs::compress(&window, files, dir, name);
         }

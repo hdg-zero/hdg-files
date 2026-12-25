@@ -12,6 +12,7 @@ description = "Gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland"
 adw.workspace = true
 async-channel.workspace = true
 clap.workspace = true
+gdk-wayland.workspace = true
 gtk.workspace = true
 hdg-files-core = { path = "../hdg-files-core" }
 tracing.workspace = true

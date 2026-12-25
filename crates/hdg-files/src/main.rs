@@ -15,6 +15,7 @@ mod location;
 mod menus;
 mod page;
 mod pathbar;
+mod portal;
 mod preview;
 mod properties;
 mod sidebar;
@@ -48,6 +49,21 @@ pub struct Args {
     /// Définit hdg-files comme gestionnaire de fichiers par défaut, puis quitte
     #[arg(long, conflicts_with_all = ["locations", "new_window", "select", "quit"])]
     pub set_default: bool,
+
+    /// Utilise hdg-files quand une application demande un fichier (portail XDG), puis quitte
+    #[arg(long, conflicts_with_all = ["locations", "new_window", "select", "quit", "set_default"])]
+    pub set_portal: bool,
+
+    /// Rend le choix des fichiers au sélecteur précédent, puis quitte
+    #[arg(
+        long,
+        conflicts_with_all = ["locations", "new_window", "select", "quit", "set_default", "set_portal"]
+    )]
+    pub unset_portal: bool,
+
+    /// Service du sélecteur de fichiers, lancé par D-Bus
+    #[arg(long, hide = true, exclusive = true)]
+    pub portal_service: bool,
 }
 
 fn main() -> glib::ExitCode {
@@ -66,6 +82,15 @@ fn main() -> glib::ExitCode {
         let args = Args::parse();
         if args.set_default {
             return default_app::set_default();
+        }
+        if args.set_portal {
+            return portal::setup::set();
+        }
+        if args.unset_portal {
+            return portal::setup::unset();
+        }
+        if args.portal_service {
+            return portal::without_portals().unwrap_or_else(portal::run);
         }
     }
     app::run()

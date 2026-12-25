@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.hdg_files
+Exec=/usr/bin/hdg-files --portal-service
+SystemdService=hdg-files-portal.service

@@ -112,11 +112,22 @@ pub fn setup(app: &adw::Application) {
         let here = app::state().active_window().and_then(|w| w.page()).map(|p| p.location());
         Window::open(here.unwrap_or_else(Location::home), &[]);
     });
-    simple("quit", || app::state().app.quit());
+    simple("quit", || app::state().app.iter().for_each(|app| app.quit()));
+    setup_display(app.upcast_ref());
 
-    toggle(app, "show-hidden", |c| c.show_hidden, |c, on| c.show_hidden = on);
-    toggle(app, "sort-descending", |c| c.sort_descending, |c, on| c.sort_descending = on);
-    toggle(app, "folders-first", |c| c.folders_first, |c, on| c.folders_first = on);
+    for (action, keys) in ACCELS {
+        app.set_accels_for_action(action, keys);
+    }
+    for index in 1..=9 {
+        app.set_accels_for_action(&format!("win.tab({})", index - 1), &[&format!("<Alt>{index}")]);
+    }
+}
+
+/// Tri et fichiers cachés, communs au gestionnaire et au sélecteur.
+pub fn setup_display(actions: &gio::ActionMap) {
+    toggle(actions, "show-hidden", |c| c.show_hidden, |c, on| c.show_hidden = on);
+    toggle(actions, "sort-descending", |c| c.sort_descending, |c, on| c.sort_descending = on);
+    toggle(actions, "folders-first", |c| c.folders_first, |c, on| c.folders_first = on);
 
     let current = sort_name(app::state().config.borrow().sort_by);
     let sort = gio::SimpleAction::new_stateful(
@@ -138,14 +149,7 @@ pub fn setup(app: &adw::Application) {
             });
         }
     });
-    app.add_action(&sort);
-
-    for (action, keys) in ACCELS {
-        app.set_accels_for_action(action, keys);
-    }
-    for index in 1..=9 {
-        app.set_accels_for_action(&format!("win.tab({})", index - 1), &[&format!("<Alt>{index}")]);
-    }
+    actions.add_action(&sort);
 }
 
 fn sort_name(by: SortBy) -> &'static str {
@@ -158,7 +162,7 @@ fn sort_name(by: SortBy) -> &'static str {
 }
 
 fn toggle(
-    app: &adw::Application,
+    actions: &gio::ActionMap,
     name: &str,
     get: fn(&Config) -> bool,
     set: fn(&mut Config, bool),
@@ -166,7 +170,7 @@ fn toggle(
     let initial = get(&app::state().config.borrow());
     let action = gio::SimpleAction::new_stateful(name, None, &initial.to_variant());
     action.connect_activate(move |_, _| app::state().update_config(|c| set(c, !get(c))));
-    app.add_action(&action);
+    actions.add_action(&action);
 }
 
 /// Remet l'état des menus en accord avec les préférences, modifiables ailleurs.
@@ -174,7 +178,7 @@ pub fn sync_states() {
     let state = app::state();
     let config = state.config.borrow().clone();
     let set = |name: &str, value: glib::Variant| {
-        if let Some(action) = state.app.lookup_action(name).and_downcast::<gio::SimpleAction>()
+        if let Some(action) = state.actions.lookup_action(name).and_downcast::<gio::SimpleAction>()
             && action.state().as_ref() != Some(&value)
         {
             action.set_state(&value);

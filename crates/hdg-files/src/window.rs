@@ -172,7 +172,6 @@ impl Window {
         toasts.set_child(Some(&split));
 
         let widget = adw::ApplicationWindow::builder()
-            .application(&state.app)
             .title("Fichiers")
             .content(&toasts)
             .default_width(config.window_width)
@@ -181,6 +180,7 @@ impl Window {
             .width_request(360)
             .height_request(294)
             .build();
+        widget.set_application(state.app.as_ref());
         // Tuile étroite dans Hyprland : la barre latérale passe par-dessus le contenu.
         // Une seule règle s'applique à la fois : la plus étroite reprend donc les autres.
         for (width, tiny) in [(682.0, false), (480.0, true)] {
