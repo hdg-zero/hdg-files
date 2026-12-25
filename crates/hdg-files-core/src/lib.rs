@@ -12,6 +12,7 @@
 pub mod archive;
 pub mod batch_rename;
 pub mod bookmarks;
+pub mod chooser;
 pub mod config;
 pub mod entry;
 pub mod error;
@@ -20,6 +21,7 @@ pub mod fsutil;
 pub mod listing;
 pub mod names;
 pub mod ops;
+pub mod portals_conf;
 pub mod search;
 pub mod stats;
 pub mod thumbnail;

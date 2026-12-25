@@ -1,7 +1,10 @@
 //! Noms de fichiers : validation, extensions et noms libres.
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
 /// Longueur maximale d'un nom sur les systèmes de fichiers Linux, en octets.
-const NAME_MAX: usize = 255;
+pub(crate) const NAME_MAX: usize = 255;
 
 const DOUBLE_EXTENSIONS: [&str; 7] =
     [".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar.lz4", ".tar.lz", ".tar.br"];
@@ -68,6 +71,28 @@ pub fn free_name(name: &str, is_dir: bool, taken: impl Fn(&str) -> bool) -> Stri
     let (stem, ext) = if is_dir { (name, "") } else { split_extension(name) };
     (2u32..)
         .map(|n| assemble(stem, &format!(" ({n})"), ext))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// Comme [`free_name`], pour un fichier dont le nom n'est pas forcément en UTF-8.
+pub fn free_os_name(name: &OsStr, taken: impl Fn(&OsStr) -> bool) -> OsString {
+    if let Some(name) = name.to_str() {
+        return free_name(name, false, |n| taken(OsStr::new(n))).into();
+    }
+    let bytes = name.as_bytes();
+    if !taken(name) {
+        return name.to_owned();
+    }
+    let dot = bytes.iter().rposition(|b| *b == b'.').filter(|i| *i > 0).unwrap_or(bytes.len());
+    let (stem, ext) = bytes.split_at(dot);
+    (2u32..)
+        .map(|n| {
+            let suffix = format!(" ({n})");
+            let room = NAME_MAX.saturating_sub(suffix.len() + ext.len());
+            let stem = &stem[..stem.len().min(room)];
+            OsString::from_vec([stem, suffix.as_bytes(), ext].concat())
+        })
         .find(|candidate| !taken(candidate))
         .unwrap_or_else(|| name.to_owned())
 }
