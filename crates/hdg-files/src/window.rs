@@ -314,6 +314,14 @@ impl Window {
                     for (_, page) in window.pages.borrow().iter() {
                         page.set_narrow(split.is_collapsed());
                     }
+                    if split.is_collapsed() {
+                        let weak = weak.clone();
+                        window.sidebar.on_collapsed(move || {
+                            if let Some(page) = weak.upgrade().and_then(|w| w.page()) {
+                                page.focus();
+                            }
+                        });
+                    }
                 }
             }
         ));

@@ -66,6 +66,7 @@ impl Page {
         for view in [self.grid.upcast_ref::<gtk::Widget>(), self.list.upcast_ref()] {
             self.add_buttons(view);
             self.add_path_keys(view);
+            view.add_controller(open_selection());
             if self.is_picker() {
                 view.add_controller(view_shortcuts(&PICKER_KEYS));
             } else {
@@ -370,6 +371,22 @@ impl Page {
         });
         view.add_controller(target);
     }
+}
+
+/// Entrée quand aucun élément n'a le clavier, par exemple après Ctrl+A dans un dossier que l'on
+/// vient d'ouvrir. Sinon l'élément la traite lui-même.
+fn open_selection() -> gtk::ShortcutController {
+    let controller = gtk::ShortcutController::new();
+    let action = gtk::CallbackAction::new(|view, _| {
+        if !view.has_focus() {
+            return glib::Propagation::Proceed;
+        }
+        let _ = view.activate_action("win.open", None);
+        glib::Propagation::Stop
+    });
+    let trigger = gtk::ShortcutTrigger::parse_string("Return|KP_Enter|ISO_Enter");
+    controller.add_shortcut(gtk::Shortcut::new(trigger, Some(action)));
+    controller
 }
 
 fn view_shortcuts(keys: &'static [(&str, &str)]) -> gtk::ShortcutController {

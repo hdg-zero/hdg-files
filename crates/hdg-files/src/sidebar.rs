@@ -384,6 +384,19 @@ impl Sidebar {
         page::popup(row, &menu, x, y);
     }
 
+    /// Quand une fenêtre rétrécie replie la barre, libadwaita retire un instant le clavier au
+    /// contenu, et GTK le donnerait ensuite à la barre cachée : `focus` le rend au contenu.
+    pub fn on_collapsed(self: &Rc<Self>, focus: impl FnOnce() + 'static) {
+        let sidebar = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(sidebar) = sidebar.upgrade() else { return };
+            let focused = sidebar.widget.root().and_then(|root| root.focus());
+            if focused.is_none_or(|widget| widget.is_ancestor(&sidebar.widget)) {
+                focus();
+            }
+        });
+    }
+
     pub fn select(&self, location: &Location) {
         let rows = self.rows.borrow();
         let row = rows.iter().find(|(_, target)| match target {
