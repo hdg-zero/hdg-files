@@ -39,19 +39,30 @@ desktop="$share/applications/$id.desktop"
 service="$share/dbus-1/services/$id.service"
 icon="$share/icons/hicolor/scalable/apps/$id.svg"
 metainfo="$share/metainfo/$id.metainfo.xml"
+portal_name=org.freedesktop.impl.portal.desktop.hdg_files
+portal="$share/xdg-desktop-portal/portals/hdg-files.portal"
+portal_service="$share/dbus-1/services/$portal_name.service"
+# systemd ne lit pas ~/.local/lib : dans le dossier personnel, ses unités sont sous share.
+units="$destdir$prefix/lib/systemd/user"
+[[ "$prefix" != "$HOME/.local" ]] || units="$share/systemd/user"
+portal_unit="$units/hdg-files-portal.service"
 
 if $uninstall; then
-    rm -fv -- "$bin" "$desktop" "$service" "$icon" "$metainfo"
+    rm -fv -- "$bin" "$desktop" "$service" "$icon" "$metainfo" "$portal" "$portal_service" "$portal_unit"
 else
     [[ -x "$binary" ]] || { echo "Erreur : $binary absent, lancez « cargo build --release »" >&2; exit 1; }
     install -Dm755 "$binary" "$bin"
     install -Dm644 "$root/packaging/arch/$id.desktop" "$desktop"
     install -Dm644 "$root/packaging/arch/$id.svg" "$icon"
     install -Dm644 "$root/packaging/arch/$id.metainfo.xml" "$metainfo"
-    install -dm755 "$(dirname "$service")"
-    # D-Bus exige un chemin absolu, qui dépend du préfixe.
-    sed "s|^Exec=/usr/bin/|Exec=$prefix/bin/|" "$root/packaging/arch/$id.service" > "$service"
-    chmod 644 "$service"
+    install -Dm644 "$root/packaging/arch/hdg-files.portal" "$portal"
+    # D-Bus et systemd exigent un chemin absolu, qui dépend du préfixe.
+    for file in "$service" "$portal_service" "$portal_unit"; do
+        source="$root/packaging/arch/${file##*/}"
+        install -dm755 "$(dirname "$file")"
+        sed "s|=/usr/bin/|=$prefix/bin/|" "$source" > "$file"
+        chmod 644 "$file"
+    done
 fi
 
 # Dans un paquet, ces caches sont mis à jour par pacman.
@@ -62,5 +73,6 @@ if [[ -z "$destdir" ]]; then
         echo "hdg-files installé : $bin"
         [[ ":$PATH:" == *":$prefix/bin:"* ]] || echo "Ajoutez $prefix/bin à votre PATH."
         echo "Pour remplacer le gestionnaire actuel : hdg-files --set-default"
+        echo "Pour choisir les fichiers des autres applications : hdg-files --set-portal"
     fi
 fi

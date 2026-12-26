@@ -36,6 +36,14 @@ const INSTALLS = [
     ],
   },
   {
+    name: "Sélecteur de fichiers",
+    steps: [
+      ["Confiez à hdg-files les fenêtres « Ouvrir » et « Enregistrer sous » des autres applications.", "hdg-files --set-portal"],
+      ["Appliquez, hors partage d’écran.", "systemctl --user daemon-reload && systemctl --user restart xdg-desktop-portal.service"],
+      ["Pour revenir au sélecteur précédent, puis appliquez de même.", "hdg-files --unset-portal"],
+    ],
+  },
+  {
     name: "Revenir à Nautilus",
     steps: [
       ["Rendez-lui les dossiers.", "xdg-mime default org.gnome.Nautilus.desktop inode/directory"],
@@ -128,6 +136,7 @@ const ZONES = [
 const NODES = {
   window: { x: 30, y: 42, w: 200, label: "Fenêtre", sub: "onglets, chemin, lieux", src: "crates/hdg-files/src/window.rs", text: "Assemble les onglets, la barre de chemin, la barre latérale et la recherche. S’adapte aux tuiles étroites de Hyprland." },
   dbus: { x: 490, y: 42, w: 200, label: "D-Bus", sub: "FileManager1", src: "crates/hdg-files/src/dbus.rs", text: "Reçoit « Afficher dans le dossier » des navigateurs et des autres applications, et démarre hdg-files à la demande." },
+  portal: { x: 260, y: 42, w: 200, label: "Sélecteur", sub: "portail XDG", src: "crates/hdg-files/src/portal/", text: "Affiche les fenêtres « Ouvrir » et « Enregistrer sous » des autres applications, dans son propre processus. Réutilise la page et la barre latérale, sans aucune action qui supprime ou renomme, et ne rend qu’une adresse." },
   page: { x: 30, y: 114, w: 200, label: "Page", sub: "grille et liste", src: "crates/hdg-files/src/page/", text: "Garde le contenu d’un onglet. Seuls les éléments visibles ont un widget : un dossier de 100 000 fichiers en crée quelques dizaines." },
   jobs: { x: 260, y: 114, w: 200, label: "Travaux", sub: "progression, annulation", src: "crates/hdg-files/src/jobs.rs", text: "Lance chaque opération dans un thread, affiche sa progression, pose les questions de conflit et garde les 100 derniers journaux pour annuler et rétablir." },
   thumbs: { x: 490, y: 114, w: 200, label: "File des vignettes", sub: "éléments visibles d’abord", src: "crates/hdg-files/src/thumbs.rs", text: "Ne demande que les vignettes des éléments à l’écran, les plus récents d’abord." },
@@ -142,7 +151,7 @@ const NODES = {
 };
 
 const LINKS = [
-  ["window", "page"], ["window", "jobs"], ["dbus", "window"], ["page", "listing"], ["page", "thumbs"], ["jobs", "ops"],
+  ["window", "page"], ["window", "jobs"], ["dbus", "window"], ["portal", "page"], ["page", "listing"], ["page", "thumbs"], ["jobs", "ops"],
   ["jobs", "archive"], ["thumbs", "thumbnail"], ["ops", "trash"], ["listing", "kernel"], ["trash", "kernel"],
   ["ops", "kernel"], ["ops", "gvfs"], ["thumbnail", "bwrap"],
 ];
@@ -182,6 +191,8 @@ const COMMANDS = [
   ["Ctrl+,", "Préférences"],
   ["F1", "Aide des raccourcis"],
   ["hdg-files --set-default", "Remplacer Nautilus comme gestionnaire par défaut", true],
+  ["hdg-files --set-portal", "Choisir les fichiers des autres applications avec hdg-files", true],
+  ["hdg-files --unset-portal", "Rendre ce choix au sélecteur précédent", true],
   ["hdg-files -w ~/Images", "Ouvrir un dossier dans une nouvelle fenêtre", true],
   ["hdg-files -s ~/Images/photo.jpg", "Ouvrir le dossier et sélectionner le fichier", true],
   ["hdg-files smb://serveur/partage", "Ouvrir un partage Windows (gvfs-smb)", true],

@@ -26,7 +26,7 @@ pub struct Job {
     speed: Cell<f64>,
     sample: Cell<(Instant, u64)>,
     /// Garde l'application en vie si la fenêtre se ferme avant la fin.
-    _hold: gio::ApplicationHoldGuard,
+    _hold: Option<gio::ApplicationHoldGuard>,
 }
 
 impl Job {
@@ -121,7 +121,7 @@ fn spawn(
         progress: RefCell::default(),
         speed: Cell::new(0.0),
         sample: Cell::new((Instant::now(), 0)),
-        _hold: state.app.hold(),
+        _hold: state.app.as_ref().map(|app| app.hold()),
     });
     let (sender, receiver) = async_channel::unbounded();
     let cancel = job.cancel.clone();

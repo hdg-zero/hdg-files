@@ -1,7 +1,7 @@
 //! Interface `org.freedesktop.FileManager1` : « Afficher dans le dossier » des autres applications.
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gio, glib};
 
 use crate::location::Location;
 use crate::{app, properties};
@@ -71,11 +71,40 @@ pub fn export(app: &adw::Application) {
         return;
     }
     // Sans remplacer un autre gestionnaire déjà lancé : le nom sera obtenu à sa fermeture.
-    gio::bus_own_name_on_connection(
-        &connection,
-        NAME,
-        gio::BusNameOwnerFlags::NONE,
-        |_, _| {},
-        |_, _| tracing::debug!("{NAME} appartient à une autre application"),
+    call_bus(&connection, "RequestName", &(NAME, 0u32).to_variant(), |reply| {
+        if reply != Some(NAME_ACQUIRED) {
+            tracing::debug!("{NAME} appartient à une autre application");
+        }
+    });
+}
+
+/// Réponse de `RequestName` quand le nom est obtenu.
+pub const NAME_ACQUIRED: u32 = 1;
+
+/// Demande ou rend un nom au bus. `gio::bus_own_name` ferait la même chose, mais sa liaison Rust
+/// interrompt le programme quand le bus s'arrête, donc à chaque fin de session.
+pub fn call_bus(
+    bus: &gio::DBusConnection,
+    method: &str,
+    arguments: &glib::Variant,
+    done: impl FnOnce(Option<u32>) + 'static,
+) {
+    let name = "org.freedesktop.DBus";
+    let (path, flags) = ("/org/freedesktop/DBus", gio::DBusCallFlags::NONE);
+    let expected = glib::VariantTy::new("(u)").ok();
+    let cancel = gio::Cancellable::NONE;
+    bus.call(
+        Some(name),
+        path,
+        name,
+        method,
+        Some(arguments),
+        expected,
+        flags,
+        -1,
+        cancel,
+        |reply| {
+            done(reply.ok().and_then(|reply| reply.child_value(0).get()));
+        },
     );
 }

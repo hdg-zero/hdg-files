@@ -10,6 +10,7 @@ use hdg_files_core::config::View;
 use hdg_files_core::search::{Category, Query};
 
 use crate::app::{self, Event};
+use crate::host::{self, Host};
 use crate::location::Location;
 use crate::page::Page;
 use crate::pathbar::PathBar;
@@ -171,7 +172,6 @@ impl Window {
         toasts.set_child(Some(&split));
 
         let widget = adw::ApplicationWindow::builder()
-            .application(&state.app)
             .title("Fichiers")
             .content(&toasts)
             .default_width(config.window_width)
@@ -180,6 +180,7 @@ impl Window {
             .width_request(360)
             .height_request(294)
             .build();
+        widget.set_application(state.app.as_ref());
         // Tuile étroite dans Hyprland : la barre latérale passe par-dessus le contenu.
         // Une seule règle s'applique à la fois : la plus étroite reprend donc les autres.
         for (width, tiny) in [(682.0, false), (480.0, true)] {
@@ -220,8 +221,9 @@ impl Window {
             syncing: Cell::new(false),
             actions: gio::SimpleActionGroup::new(),
         });
-        window.path_bar.set_window(&window);
-        window.sidebar.set_window(&window);
+        let host: Rc<dyn Host> = Rc::clone(&window) as _;
+        window.path_bar.set_host(&host);
+        window.sidebar.set_host(&host);
         actions::add_to_window(&window);
         window.connect();
         window.on_event(&Event::Config);
@@ -233,6 +235,14 @@ impl Window {
 
     fn connect(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        host::keep_focus(&self.widget, {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(page) = weak.upgrade().and_then(|window| window.page()) {
+                    page.focus();
+                }
+            }
+        });
         self.widget.connect_close_request(glib::clone!(
             #[strong]
             weak,
@@ -285,7 +295,7 @@ impl Window {
                     .find(|p| *p.root.upcast_ref::<gtk::Widget>() == child)
                     .cloned();
                 if let Some(page) = page {
-                    page.set_window(&window);
+                    page.set_host(&(Rc::clone(&window) as _));
                     window.pages.borrow_mut().push((tab.clone(), page));
                 }
             }
@@ -351,7 +361,7 @@ impl Window {
     }
 
     pub fn add_tab(self: &Rc<Self>, location: Location, focus: bool) -> Rc<Page> {
-        let page = Page::new(self, location);
+        let page = Page::new(&(Rc::clone(self) as _), location);
         let tab = self.tabs.add_page(&page.root, self.tabs.selected_page().as_ref());
         tab.set_title(&page.title());
         if focus {
@@ -414,10 +424,6 @@ impl Window {
         }
     }
 
-    pub fn path_bar(&self) -> &PathBar {
-        &self.path_bar
-    }
-
     pub fn toggle_sidebar(&self) {
         self.split.set_show_sidebar(!self.split.shows_sidebar());
     }
@@ -448,10 +454,6 @@ impl Window {
             self.syncing.set(false);
         }
         self.search_entry.set_key_capture_widget(Some(&page.root));
-        self.update_actions();
-    }
-
-    pub fn selection_changed(self: &Rc<Self>) {
         self.update_actions();
     }
 
@@ -660,6 +662,40 @@ impl Window {
         } else {
             page.search(Some(query));
         }
+    }
+}
+
+impl Host for Window {
+    fn toplevel(&self) -> gtk::Window {
+        self.widget.clone().upcast()
+    }
+
+    fn page(&self) -> Option<Rc<Page>> {
+        Self::page(self)
+    }
+
+    fn path_bar(&self) -> Rc<PathBar> {
+        Rc::clone(&self.path_bar)
+    }
+
+    fn navigate(self: Rc<Self>, location: Location) {
+        self.go(location);
+    }
+
+    fn page_changed(self: Rc<Self>, page: &Rc<Page>) {
+        Self::page_changed(&self, page);
+    }
+
+    fn selection_changed(self: Rc<Self>) {
+        self.update_actions();
+    }
+
+    fn toast(&self, text: &str) {
+        Self::toast(self, text);
+    }
+
+    fn manager(self: Rc<Self>) -> Option<Rc<Window>> {
+        Some(self)
     }
 }
 

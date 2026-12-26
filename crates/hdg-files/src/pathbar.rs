@@ -1,14 +1,13 @@
 //! Fil d'Ariane cliquable, qui devient une zone de saisie.
 
-use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib, pango};
 use hdg_files_core::ops::native_path;
 
+use crate::host::{Host, HostRef};
 use crate::location::{self, Location};
-use crate::window::Window;
 
 /// Nombre de dossiers affichés avant de replier le début du chemin.
 const MAX_SEGMENTS: usize = 12;
@@ -17,7 +16,7 @@ pub struct PathBar {
     pub widget: gtk::Stack,
     scroll: gtk::ScrolledWindow,
     entry: gtk::Entry,
-    window: RefCell<Weak<Window>>,
+    host: HostRef,
 }
 
 impl PathBar {
@@ -48,17 +47,13 @@ impl PathBar {
         widget.add_named(&scroll, Some("path"));
         widget.add_named(&entry, Some("entry"));
 
-        let bar = Rc::new(Self { widget, scroll, entry, window: RefCell::default() });
+        let bar = Rc::new(Self { widget, scroll, entry, host: HostRef::default() });
         bar.connect();
         bar
     }
 
-    pub fn set_window(&self, window: &Rc<Window>) {
-        self.window.replace(Rc::downgrade(window));
-    }
-
-    fn window(&self) -> Option<Rc<Window>> {
-        self.window.borrow().upgrade()
+    pub fn set_host(&self, host: &Rc<dyn Host>) {
+        self.host.set(host);
     }
 
     fn connect(self: &Rc<Self>) {
@@ -70,12 +65,12 @@ impl PathBar {
                 let Some(bar) = weak.upgrade() else { return };
                 let text = entry.text();
                 bar.close_entry();
-                if let Some(window) = bar.window().filter(|_| !text.trim().is_empty()) {
-                    let cwd = window
+                if let Some(host) = bar.host.get().filter(|_| !text.trim().is_empty()) {
+                    let cwd = host
                         .page()
                         .and_then(|p| p.location().path())
                         .unwrap_or_else(glib::home_dir);
-                    window.go(Location::parse(&text, &cwd));
+                    host.navigate(Location::parse(&text, &cwd));
                 }
             }
         ));
@@ -104,7 +99,7 @@ impl PathBar {
             move |_| {
                 // Perdre le focus parce que la fenêtre passe à l'arrière-plan n'annule pas.
                 if let Some(bar) = weak.upgrade()
-                    && bar.window().is_some_and(|w| w.widget.is_active())
+                    && bar.host.get().is_some_and(|h| h.toplevel().is_active())
                 {
                     bar.widget.set_visible_child_name("path");
                 }
@@ -170,23 +165,23 @@ impl PathBar {
         if current {
             button.add_css_class("current");
         }
-        let (window, target) = (self.window.borrow().clone(), segment.location.clone());
+        let (host, target) = (self.host.clone(), segment.location.clone());
         button.connect_clicked(glib::clone!(
             #[strong]
-            window,
+            host,
             #[strong]
             target,
             move |_| {
-                let Some(window) = window.upgrade() else { return };
+                let Some(host) = host.get() else { return };
                 if current {
-                    window.path_bar().edit();
+                    host.path_bar().edit();
                 } else {
-                    window.go(target.clone());
+                    host.navigate(target.clone());
                 }
             }
         ));
         if let Some(folder) = target.folder() {
-            crate::page::accept_drops(&button, folder.clone(), window);
+            crate::page::accept_drops(&button, folder.clone(), host);
         }
         button
     }
@@ -208,7 +203,7 @@ impl PathBar {
     fn close_entry(&self) {
         let had_focus = self.widget.visible_child_name().as_deref() == Some("entry");
         self.widget.set_visible_child_name("path");
-        if had_focus && let Some(page) = self.window().and_then(|w| w.page()) {
+        if had_focus && let Some(page) = self.host.get().and_then(|h| h.page()) {
             page.focus();
         }
     }
@@ -217,8 +212,9 @@ impl PathBar {
     fn complete(self: &Rc<Self>) {
         let text = self.entry.text().to_string();
         let cwd = self
-            .window()
-            .and_then(|w| w.page())
+            .host
+            .get()
+            .and_then(|h| h.page())
             .and_then(|p| p.location().path())
             .unwrap_or_else(glib::home_dir);
         let bar = Rc::downgrade(self);

@@ -17,7 +17,7 @@ use crate::location::Location;
 use crate::window::Window;
 use crate::{jobs, launch};
 
-pub use names::{compress, new_document, new_folder, rename};
+pub use names::{ask_folder_name, compress, new_document, new_folder, rename};
 pub use settings::{about, preferences, shortcuts};
 
 const DESTRUCTIVE: adw::ResponseAppearance = adw::ResponseAppearance::Destructive;
@@ -120,6 +120,18 @@ async fn summary_row(label: &str, file: &gio::File) -> adw::ActionRow {
         _ => String::new(),
     };
     adw::ActionRow::builder().title(label).subtitle(detail).build()
+}
+
+/// Demande avant de rendre à une application l'adresse d'un fichier existant.
+pub async fn confirm_overwrite(parent: &impl IsA<gtk::Widget>, name: &str) -> bool {
+    let dialog = alert(
+        &format!("Remplacer « {name} » ?"),
+        "Ce fichier existe déjà. L'application écrira à sa place, sans passer par la corbeille.",
+        &[("cancel", "Annuler"), ("replace", "Remplacer")],
+    );
+    dialog.set_response_appearance("replace", DESTRUCTIVE);
+    dialog.set_default_response(Some("cancel"));
+    dialog.choose_future(Some(parent)).await == "replace"
 }
 
 /// Demande avant d'ouvrir beaucoup d'éléments à la fois.

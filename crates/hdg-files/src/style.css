@@ -34,3 +34,5 @@
 .swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 99px; }
 .swatch:checked { outline: 2px solid currentColor; outline-offset: 2px; }
 .numeric { font-feature-settings: "tnum"; }
+
+.picker-bar { padding: 10px 12px; border-top: 1px solid alpha(currentColor, .12); }

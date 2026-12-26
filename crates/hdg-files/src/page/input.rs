@@ -9,6 +9,7 @@ use hdg_files_core::ops::{Mode, native_path};
 
 use super::cells::set_class;
 use super::{Page, zoom};
+use crate::host::HostRef;
 use crate::item::FileItem;
 use crate::location::Location;
 use crate::window::Window;
@@ -33,6 +34,14 @@ pub const VIEW_KEYS: [(&str, &str); 15] = [
     ("<Control>Return", "win.open-tab"),
 ];
 
+/// Les mêmes pour le sélecteur, où aucune touche ne modifie de fichier.
+const PICKER_KEYS: [(&str, &str); 4] = [
+    ("<Control>a", "win.select-all"),
+    ("<Control><Shift>i", "win.invert-selection"),
+    ("BackSpace", "win.go-up"),
+    ("<Control>Return", "win.accept"),
+];
+
 impl Page {
     pub(super) fn setup_input(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -43,8 +52,8 @@ impl Page {
             if single_click || !page.selection.is_selected(position) {
                 page.select_only(position);
             }
-            if let Some(window) = page.window() {
-                WidgetExt::activate_action(&window.widget, "win.open", None).ok();
+            if let Some(host) = page.host() {
+                WidgetExt::activate_action(&host.toplevel(), "win.open", None).ok();
             }
         };
         self.grid.connect_activate(glib::clone!(
@@ -55,15 +64,31 @@ impl Page {
         self.list.connect_activate(move |_, position| activate(position));
 
         for view in [self.grid.upcast_ref::<gtk::Widget>(), self.list.upcast_ref()] {
-            self.add_menu(view);
             self.add_buttons(view);
-            self.add_drop(view);
-            view.add_controller(view_shortcuts());
             self.add_path_keys(view);
+            view.add_controller(open_selection());
+            // GTK retire le clavier à une vue cachée, le temps de lire le dossier.
+            let weak = Rc::downgrade(self);
+            view.connect_map(move |view| {
+                if weak.upgrade().is_some_and(|page| page.focus_waiting.replace(false))
+                    && !view.root().and_then(|r| r.focus()).is_some_and(|f| f.is::<gtk::Text>())
+                {
+                    view.grab_focus();
+                }
+            });
+            if self.is_picker() {
+                view.add_controller(view_shortcuts(&PICKER_KEYS));
+            } else {
+                self.add_menu(view);
+                self.add_drop(view);
+                view.add_controller(view_shortcuts(&VIEW_KEYS));
+            }
         }
         // Le menu et le dépôt restent possibles dans un dossier vide.
-        self.add_menu(self.status.upcast_ref());
-        self.add_drop(self.status.upcast_ref());
+        if !self.is_picker() {
+            self.add_menu(self.status.upcast_ref());
+            self.add_drop(self.status.upcast_ref());
+        }
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -93,8 +118,8 @@ impl Page {
         for (key, text) in [("slash", "/"), ("asciitilde", "~/")] {
             let weak = Rc::downgrade(self);
             let action = gtk::CallbackAction::new(move |_, _| {
-                if let Some(window) = weak.upgrade().and_then(|p| p.window()) {
-                    window.path_bar().edit_with(text);
+                if let Some(host) = weak.upgrade().and_then(|p| p.host()) {
+                    host.path_bar().edit_with(text);
                 }
                 glib::Propagation::Stop
             });
@@ -205,7 +230,7 @@ impl Page {
                 gdk::BUTTON_MIDDLE => {
                     let Some((item, _)) = page.item_under(&view, x, y) else { return };
                     if item.is_dir()
-                        && let Some(window) = page.window()
+                        && let Some(window) = page.host.manager()
                     {
                         window.add_tab(Location::Folder(item.file()), false);
                     }
@@ -222,6 +247,9 @@ impl Page {
     // ── Glisser-déposer ───────────────────────────────────────────────────────────────────────
 
     pub(super) fn add_drag(self: &Rc<Self>, widget: &gtk::Box, cell: &gtk::ListItem) {
+        if self.is_picker() {
+            return;
+        }
         let source = gtk::DragSource::builder()
             .actions(gdk::DragAction::COPY | gdk::DragAction::MOVE)
             .build();
@@ -336,7 +364,7 @@ impl Page {
         target.connect_drop(move |target, value, x, y| {
             clear();
             let (Some(page), Some(view)) = (weak.upgrade(), target.widget()) else { return false };
-            let Some(window) = page.window() else { return false };
+            let Some(window) = page.host.manager() else { return false };
             let Ok(list) = value.get::<gdk::FileList>() else { return false };
             let onto: Option<FileItem> =
                 page.item_under(&view, x, y).map(|(item, _)| item).filter(FileItem::is_dir);
@@ -354,11 +382,27 @@ impl Page {
     }
 }
 
-fn view_shortcuts() -> gtk::ShortcutController {
+/// Entrée quand aucun élément n'a le clavier, par exemple après Ctrl+A dans un dossier que l'on
+/// vient d'ouvrir. Sinon l'élément la traite lui-même.
+fn open_selection() -> gtk::ShortcutController {
+    let controller = gtk::ShortcutController::new();
+    let action = gtk::CallbackAction::new(|view, _| {
+        if !view.has_focus() {
+            return glib::Propagation::Proceed;
+        }
+        let _ = view.activate_action("win.open", None);
+        glib::Propagation::Stop
+    });
+    let trigger = gtk::ShortcutTrigger::parse_string("Return|KP_Enter|ISO_Enter");
+    controller.add_shortcut(gtk::Shortcut::new(trigger, Some(action)));
+    controller
+}
+
+fn view_shortcuts(keys: &'static [(&str, &str)]) -> gtk::ShortcutController {
     let controller = gtk::ShortcutController::new();
     // Avant les raccourcis de GtkListBase, qui réservent la barre d'espace à la sélection.
     controller.set_propagation_phase(gtk::PropagationPhase::Capture);
-    for (keys, name) in VIEW_KEYS {
+    for (keys, name) in keys {
         let action = gtk::CallbackAction::new(move |view, _| {
             // La bulle de renommage est un descendant de la vue : la saisie passe d'abord.
             let typing = view
@@ -467,8 +511,12 @@ fn receive(
     true
 }
 
-/// Accepte des fichiers sur un bouton ou une ligne qui représente `folder`.
-pub fn accept_drops(widget: &impl IsA<gtk::Widget>, folder: gio::File, window: Weak<Window>) {
+/// Accepte des fichiers sur un bouton ou une ligne qui représente `folder`. Sans effet dans le
+/// sélecteur, qui ne déplace rien.
+pub fn accept_drops(widget: &impl IsA<gtk::Widget>, folder: gio::File, host: HostRef) {
+    if host.manager().is_none() {
+        return;
+    }
     let target = drop_target();
     target.connect_motion(glib::clone!(
         #[strong]
@@ -490,7 +538,7 @@ pub fn accept_drops(widget: &impl IsA<gtk::Widget>, folder: gio::File, window: W
         if let Some(widget) = target.widget() {
             set_class(&widget, "drop-folder", false);
         }
-        match (window.upgrade(), value.get::<gdk::FileList>()) {
+        match (host.manager(), value.get::<gdk::FileList>()) {
             (Some(window), Ok(list)) => receive(&window, target, list.files(), folder.clone()),
             _ => false,
         }

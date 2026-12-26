@@ -14,6 +14,7 @@ use hdg_files_core::ops::Step;
 use crate::jobs::Job;
 use crate::location::Location;
 use crate::page::Page;
+use crate::portal::Picker;
 use crate::window::Window;
 use crate::{Args, actions, dbus, theme, thumbs};
 
@@ -47,7 +48,10 @@ pub struct Undoable {
 }
 
 pub struct State {
-    pub app: adw::Application,
+    /// Absente du sélecteur, qui n'est pas une application au sens de GTK.
+    pub app: Option<adw::Application>,
+    /// Actions « app. », communes à toutes les fenêtres.
+    pub actions: gio::ActionMap,
     pub config: RefCell<Config>,
     pub bookmarks: RefCell<Vec<Bookmark>>,
     pub starred: RefCell<Vec<String>>,
@@ -59,9 +63,13 @@ pub struct State {
     pub windows: RefCell<Vec<Rc<Window>>>,
     /// Tous les onglets, y compris pendant leur passage d'une fenêtre à l'autre.
     pub pages: RefCell<Vec<Rc<Page>>>,
+    /// Fenêtres du sélecteur de fichiers. Toujours vide dans le gestionnaire.
+    pub pickers: RefCell<Vec<Rc<Picker>>>,
     pub thumbs: thumbs::Loader,
     pub volumes: gio::VolumeMonitor,
     save_pending: Cell<bool>,
+    /// Écrit les préférences : chaque processus a son fichier.
+    persist: fn(&Config) -> std::io::Result<()>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
 }
 
@@ -84,6 +92,10 @@ pub fn emit(event: &Event) {
     let windows = state.windows.borrow().clone();
     for window in windows {
         window.on_event(event);
+    }
+    let pickers = state.pickers.borrow().clone();
+    for picker in pickers {
+        picker.on_event(event);
     }
 }
 
@@ -118,9 +130,21 @@ impl State {
         }
     }
 
+    /// Prend en compte des préférences modifiées par un autre processus, sans les réécrire.
+    pub fn replace_config(&self, new: Config) {
+        // Un choix fait ici, pas encore enregistré, est plus récent que le fichier.
+        if self.save_pending.get() || *self.config.borrow() == new {
+            return;
+        }
+        theme::apply(&new);
+        self.config.replace(new);
+        actions::sync_states();
+        emit(&Event::Config);
+    }
+
     pub fn save_config(&self) {
         if self.save_pending.replace(false)
-            && let Err(error) = self.config.borrow().save()
+            && let Err(error) = (self.persist)(&self.config.borrow())
         {
             tracing::warn!(%error, "préférences non enregistrées");
         }
@@ -196,7 +220,7 @@ impl State {
     }
 
     pub fn active_window(&self) -> Option<Rc<Window>> {
-        let active = self.app.active_window()?;
+        let active = self.app.as_ref()?.active_window()?;
         self.windows
             .borrow()
             .iter()
@@ -277,9 +301,22 @@ fn startup(app: &adw::Application) {
     if let Some(problem) = problem {
         tracing::warn!("préférences illisibles, valeurs par défaut utilisées : {problem}");
     }
+    install_state(Some(app), app.upcast_ref(), config, Config::save);
+    actions::setup(app);
+    dbus::export(app);
+}
+
+/// Crée l'état partagé et suit les volumes et les signets.
+pub fn install_state(
+    app: Option<&adw::Application>,
+    actions: &gio::ActionMap,
+    config: Config,
+    persist: fn(&Config) -> std::io::Result<()>,
+) {
     theme::apply(&config);
     let state = Rc::new(State {
-        app: app.clone(),
+        app: app.cloned(),
+        actions: actions.clone(),
         config: RefCell::new(config),
         bookmarks: RefCell::new(bookmarks::load()),
         starred: RefCell::new(bookmarks::load_starred()),
@@ -289,16 +326,16 @@ fn startup(app: &adw::Application) {
         jobs: RefCell::default(),
         windows: RefCell::default(),
         pages: RefCell::default(),
+        pickers: RefCell::default(),
         thumbs: thumbs::Loader::new(),
         volumes: gio::VolumeMonitor::get(),
         save_pending: Cell::new(false),
+        persist,
         monitors: RefCell::default(),
     });
     STATE.with_borrow_mut(|s| *s = Some(Rc::clone(&state)));
     state.watch_files();
     watch_volumes(&state.volumes);
-    actions::setup(app);
-    dbus::export(app);
 }
 
 fn watch_volumes(monitor: &gio::VolumeMonitor) {

@@ -47,7 +47,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -qq --no-install-recommends \
-            libadwaita-1-dev libarchive-tools shared-mime-info desktop-file-utils appstream
+            libadwaita-1-dev libarchive-tools shared-mime-info desktop-file-utils appstream \
+            sway wtype xdg-desktop-portal python3-gi dbus
 
       - name: Vérifier l'intégration au bureau
         run: |
@@ -71,3 +72,8 @@ jobs:
 
       - name: Exécuter les tests du workspace
         run: cargo test --workspace --locked
+
+      - name: Essayer le sélecteur de fichiers dans une session sans écran
+        run: |
+          cargo build --locked
+          scripts/test-portal.sh

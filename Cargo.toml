@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/hdg-files-core", "crates/hdg-files"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.92"
@@ -15,6 +15,7 @@ async-channel = "2.5"
 clap = { version = "4.6", features = ["derive"] }
 gio = { version = "0.22", features = ["v2_80"] }
 glib = { version = "0.22", features = ["v2_80"] }
+gdk-wayland = { package = "gdk4-wayland", version = "0.11", features = ["v4_4"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }

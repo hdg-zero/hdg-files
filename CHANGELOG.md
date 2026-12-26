@@ -2,6 +2,19 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [SemVer](https://semver.org/lang/fr/).
 
+## [0.2.0] - 2026-12-26
+
+### Ajouté
+
+- **Sélecteur de fichiers** : hdg-files fournit la fenêtre « Ouvrir » et « Enregistrer sous » des autres applications par le portail XDG (`org.freedesktop.impl.portal.FileChooser`) : un ou plusieurs fichiers, dossiers, filtres par motif et type MIME, choix ajoutés par l'application, confirmation avant remplacement et retour au dernier dossier de chaque application. Il s'active avec `hdg-files --set-portal` et se retire avec `--unset-portal`.
+- `scripts/test-portal.sh` : scénarios du sélecteur sur un bus D-Bus privé et sans écran, dont un à travers `xdg-desktop-portal`.
+
+### Corrigé
+
+- Le programme ne s'interrompt plus sur une erreur quand le bus de session s'arrête, à la fin de la session.
+- Entrée ouvre la sélection faite avec Ctrl+A dans un dossier que l'on vient d'afficher.
+- Redimensionner la fenêtre ne fait plus perdre le clavier à la liste des fichiers.
+
 ## [0.1.0] - 2026-12-24
 
 Première version.
@@ -17,4 +30,5 @@ Première version.
 - **Intégration** : service D-Bus `org.freedesktop.FileManager1`, activation par D-Bus, `--set-default`, analyse d'un dossier avec `hdg-disk`.
 - **Apparence** : thème « Verre noir » de hdg-hyprland avec ses sept accents, ou thème Adwaita du système ; disposition adaptée aux tuiles étroites.
 
+[0.2.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.1.0

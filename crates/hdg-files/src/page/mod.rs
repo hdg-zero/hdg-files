@@ -8,7 +8,7 @@ mod loading;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -17,9 +17,9 @@ use hdg_files_core::search::Query;
 use hdg_files_core::{Entry, format};
 
 use crate::app::{self, Event};
+use crate::host::{Host, HostRef};
 use crate::item::FileItem;
 use crate::location::Location;
-use crate::window::Window;
 
 pub use columns::kind_name;
 pub use input::{VIEW_KEYS, accept_drops, popup};
@@ -32,6 +32,13 @@ const LIST_SIZES: [i32; 5] = [16, 24, 32, 48, 64];
 struct Visit {
     location: Location,
     selected: Vec<gio::File>,
+}
+
+/// Ce que le sélecteur de fichiers change à une page.
+pub struct Picking {
+    pub multiple: bool,
+    /// Éléments proposés ; les autres sont masqués.
+    pub shows: Box<dyn Fn(&Entry) -> bool>,
 }
 
 /// Ordre d'affichage : critère, sens, dossiers d'abord.
@@ -50,11 +57,13 @@ pub struct Page {
     filter: gtk::CustomFilter,
     sorter: gtk::CustomSorter,
     sorted: gtk::SortListModel,
-    pub selection: gtk::MultiSelection,
+    /// Multiple, ou simple si le sélecteur n'attend qu'un élément.
+    pub selection: gtk::SelectionModel,
     /// Accès direct par adresse, pour appliquer les changements surveillés.
     by_uri: RefCell<HashMap<String, FileItem>>,
 
-    window: RefCell<Weak<Window>>,
+    host: HostRef,
+    picking: Option<Picking>,
     location: RefCell<Location>,
     back: RefCell<Vec<Visit>>,
     forward: RefCell<Vec<Visit>>,
@@ -62,6 +71,8 @@ pub struct Page {
 
     load: RefCell<gio::Cancellable>,
     loading: Cell<bool>,
+    /// Le clavier a été demandé avant que la vue ne soit affichée.
+    focus_waiting: Cell<bool>,
     /// Dossier tout juste ouvert, que l'utilisateur n'a pas encore fait défiler.
     keep_top: Cell<bool>,
     /// Éléments à sélectionner dès qu'ils apparaissent.
@@ -81,23 +92,41 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new(window: &Rc<Window>, location: Location) -> Rc<Self> {
+    pub fn new(host: &Rc<dyn Host>, location: Location) -> Rc<Self> {
+        Self::build(host, location, None)
+    }
+
+    pub fn for_picker(host: &Rc<dyn Host>, location: Location, picking: Picking) -> Rc<Self> {
+        Self::build(host, location, Some(picking))
+    }
+
+    fn build(host: &Rc<dyn Host>, location: Location, picking: Option<Picking>) -> Rc<Self> {
         let store = gio::ListStore::new::<FileItem>();
         let filter = gtk::CustomFilter::new(|_| true);
         let sorter = gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal);
         let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
         let sorted = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
-        let selection = gtk::MultiSelection::new(Some(sorted.clone()));
+        let multiple = picking.as_ref().is_none_or(|p| p.multiple);
+        let selection: gtk::SelectionModel = if multiple {
+            gtk::MultiSelection::new(Some(sorted.clone())).upcast()
+        } else {
+            gtk::SingleSelection::builder()
+                .model(&sorted)
+                .autoselect(false)
+                .can_unselect(true)
+                .build()
+                .upcast()
+        };
 
         let grid = gtk::GridView::builder()
             .css_classes(["files-grid", "view"])
-            .enable_rubberband(true)
+            .enable_rubberband(multiple)
             .max_columns(40)
             .vexpand(true)
             .build();
         let list = gtk::ColumnView::builder()
             .css_classes(["files-list", "data-table", "view"])
-            .enable_rubberband(true)
+            .enable_rubberband(multiple)
             .show_row_separators(false)
             .vexpand(true)
             .build();
@@ -148,13 +177,15 @@ impl Page {
             sorted,
             selection,
             by_uri: RefCell::default(),
-            window: RefCell::new(Rc::downgrade(window)),
+            host: HostRef::new(host),
+            picking,
             location: RefCell::new(location.clone()),
             back: RefCell::default(),
             forward: RefCell::default(),
             query: RefCell::default(),
             load: RefCell::new(gio::Cancellable::new()),
             loading: Cell::new(false),
+            focus_waiting: Cell::new(false),
             keep_top: Cell::new(false),
             pending_select: RefCell::default(),
             monitors: RefCell::default(),
@@ -179,10 +210,14 @@ impl Page {
             #[strong]
             weak,
             move |object| {
-                let item = object.downcast_ref::<FileItem>();
-                let hidden = item.is_some_and(|i| i.with(|e| e.hidden));
+                let (Some(item), Some(page)) = (object.downcast_ref::<FileItem>(), weak.upgrade())
+                else {
+                    return false;
+                };
                 // La recherche a déjà écarté les fichiers cachés si besoin.
-                !hidden || weak.upgrade().is_some_and(|p| p.show_hidden.get() || p.is_searching())
+                let visible =
+                    page.show_hidden.get() || !item.with(|e| e.hidden) || page.is_searching();
+                visible && page.picking.as_ref().is_none_or(|p| item.with(&p.shows))
             }
         ));
         let page = weak.clone();
@@ -229,12 +264,22 @@ impl Page {
         app::state().pages.borrow_mut().retain(|p| !std::ptr::eq(&**p, self));
     }
 
-    pub fn window(&self) -> Option<Rc<Window>> {
-        self.window.borrow().upgrade()
+    pub fn host(&self) -> Option<Rc<dyn Host>> {
+        self.host.get()
     }
 
-    pub fn set_window(&self, window: &Rc<Window>) {
-        self.window.replace(Rc::downgrade(window));
+    pub fn set_host(&self, host: &Rc<dyn Host>) {
+        self.host.set(host);
+    }
+
+    fn is_picker(&self) -> bool {
+        self.picking.is_some()
+    }
+
+    /// Le sélecteur propose d'autres types de fichiers.
+    pub fn refilter(&self) {
+        self.filter.changed(gtk::FilterChange::Different);
+        self.update_visible_child();
     }
 
     // ── Emplacement et historique ─────────────────────────────────────────────────────────────
@@ -372,8 +417,12 @@ impl Page {
             chosen.add(*position);
         }
         self.selecting.set(true);
-        let all = gtk::Bitset::new_range(0, self.selection.n_items());
-        self.selection.set_selection(&chosen, &all);
+        if self.selection.is::<gtk::SingleSelection>() {
+            self.select_only(first);
+        } else {
+            let all = gtk::Bitset::new_range(0, self.selection.n_items());
+            self.selection.set_selection(&chosen, &all);
+        }
         self.scroll_to(first);
         self.selecting.set(false);
         if positions.len() == wanted.len() {
@@ -439,8 +488,8 @@ impl Page {
             self.pending_select.borrow_mut().clear();
         }
         self.update_pill();
-        if let Some(window) = self.window() {
-            window.selection_changed();
+        if let Some(host) = self.host() {
+            host.selection_changed();
         }
     }
 
@@ -484,6 +533,7 @@ impl Page {
             View::List => self.list.upcast_ref(),
         };
         view.grab_focus();
+        self.focus_waiting.set(!view.is_mapped());
     }
 
     pub fn on_event(self: &Rc<Self>, event: &Event) {
@@ -505,7 +555,7 @@ impl Page {
         let state = app::state();
         let config = state.config.borrow().clone();
         // Une seule vue est reliée au modèle : l'autre ne crée aucune cellule.
-        let none = None::<&gtk::MultiSelection>;
+        let none = None::<&gtk::SelectionModel>;
         let model = Some(&self.selection);
         match config.view {
             View::Grid => {
@@ -579,6 +629,11 @@ impl Page {
                     "starred-symbolic",
                     "Aucun favori",
                     "Ajoutez un élément aux favoris depuis son menu contextuel.",
+                ),
+                _ if self.is_picker() && self.store.n_items() > 0 => (
+                    "folder-symbolic",
+                    "Rien à proposer ici",
+                    "Les éléments d'un autre type et les fichiers cachés ne sont pas affichés.",
                 ),
                 Location::Folder(_) if self.store.n_items() > 0 => (
                     "folder-symbolic",
