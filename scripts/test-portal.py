@@ -312,6 +312,16 @@ def narrow():
     call.expect(0, "étroit.txt")
 
 
+def resized():
+    """Garder le clavier quand la fenêtre change de largeur"""
+    call = Call("OpenFile", in_folder())
+    for command in (("floating", "enable"), ("resize", "set", "360", "480"), ("floating", "disable")):
+        sway(f'[title="^{call.title}$"]', *command)
+        settle()
+    keys("-k", "End", "-k", "Return")
+    call.expect(0, "texte.txt")
+
+
 def preferences():
     """config.toml n'est pas écrit par le sélecteur"""
     assert not (HOME / ".config/hdg-files/config.toml").exists()
@@ -422,7 +432,7 @@ def ask_portal(method, options, press, code, names):
 SCENARIOS = (
     open_one, open_all, open_filtered, cancel, folder, malformed, choices, save_new,
     save_existing, save_current_file, save_dangerous, save_files, close_request,
-    close_during_confirmation, simultaneous, lost_caller, narrow, preferences, activation,
+    close_during_confirmation, simultaneous, lost_caller, narrow, resized, preferences, activation,
     real_portal, idle,
 )  # fmt: skip
 

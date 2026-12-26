@@ -67,6 +67,15 @@ impl Page {
             self.add_buttons(view);
             self.add_path_keys(view);
             view.add_controller(open_selection());
+            // GTK retire le clavier à une vue cachée, le temps de lire le dossier.
+            let weak = Rc::downgrade(self);
+            view.connect_map(move |view| {
+                if weak.upgrade().is_some_and(|page| page.focus_waiting.replace(false))
+                    && !view.root().and_then(|r| r.focus()).is_some_and(|f| f.is::<gtk::Text>())
+                {
+                    view.grab_focus();
+                }
+            });
             if self.is_picker() {
                 view.add_controller(view_shortcuts(&PICKER_KEYS));
             } else {

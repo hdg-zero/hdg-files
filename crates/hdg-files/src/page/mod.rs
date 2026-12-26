@@ -71,6 +71,8 @@ pub struct Page {
 
     load: RefCell<gio::Cancellable>,
     loading: Cell<bool>,
+    /// Le clavier a été demandé avant que la vue ne soit affichée.
+    focus_waiting: Cell<bool>,
     /// Dossier tout juste ouvert, que l'utilisateur n'a pas encore fait défiler.
     keep_top: Cell<bool>,
     /// Éléments à sélectionner dès qu'ils apparaissent.
@@ -183,6 +185,7 @@ impl Page {
             query: RefCell::default(),
             load: RefCell::new(gio::Cancellable::new()),
             loading: Cell::new(false),
+            focus_waiting: Cell::new(false),
             keep_top: Cell::new(false),
             pending_select: RefCell::default(),
             monitors: RefCell::default(),
@@ -530,6 +533,7 @@ impl Page {
             View::List => self.list.upcast_ref(),
         };
         view.grab_focus();
+        self.focus_waiting.set(!view.is_mapped());
     }
 
     pub fn on_event(self: &Rc<Self>, event: &Event) {

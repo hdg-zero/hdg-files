@@ -18,7 +18,7 @@ use hdg_files_core::{Entry, Kind, format, names, ops};
 use super::Response;
 use super::widgets::{Choices, accept_button, app_name, drop_down};
 use crate::app::{self, Event};
-use crate::host::Host;
+use crate::host::{self, Host};
 use crate::location::Location;
 use crate::page::{Page, Picking};
 use crate::pathbar::PathBar;
@@ -437,20 +437,23 @@ impl Picker {
         self.name.connect_activate(move |_| accept());
         let update = on(Self::update);
         self.name.connect_changed(move |_| update());
+        host::keep_focus(
+            &self.widget,
+            on(|p| {
+                if p.request.method == Method::SaveFile {
+                    p.name.grab_focus_without_selecting();
+                } else if let Some(page) = p.page.get() {
+                    page.focus();
+                }
+            }),
+        );
         self.split.connect_collapsed_notify(glib::clone!(
             #[strong]
             weak,
             move |split| {
-                let Some(picker) = weak.upgrade() else { return };
-                let Some(page) = picker.page.get().cloned() else { return };
-                page.set_narrow(split.is_collapsed());
-                if split.is_collapsed() {
-                    let name =
-                        (picker.request.method == Method::SaveFile).then(|| picker.name.clone());
-                    picker.sidebar.on_collapsed(move || match name {
-                        Some(name) => _ = name.grab_focus_without_selecting(),
-                        None => page.focus(),
-                    });
+                let picker = weak.upgrade();
+                if let Some(page) = picker.as_ref().and_then(|p| p.page.get()) {
+                    page.set_narrow(split.is_collapsed());
                 }
             }
         ));

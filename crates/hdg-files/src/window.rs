@@ -10,7 +10,7 @@ use hdg_files_core::config::View;
 use hdg_files_core::search::{Category, Query};
 
 use crate::app::{self, Event};
-use crate::host::Host;
+use crate::host::{self, Host};
 use crate::location::Location;
 use crate::page::Page;
 use crate::pathbar::PathBar;
@@ -235,6 +235,14 @@ impl Window {
 
     fn connect(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        host::keep_focus(&self.widget, {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(page) = weak.upgrade().and_then(|window| window.page()) {
+                    page.focus();
+                }
+            }
+        });
         self.widget.connect_close_request(glib::clone!(
             #[strong]
             weak,
@@ -313,14 +321,6 @@ impl Window {
                 if let Some(window) = weak.upgrade() {
                     for (_, page) in window.pages.borrow().iter() {
                         page.set_narrow(split.is_collapsed());
-                    }
-                    if split.is_collapsed() {
-                        let weak = weak.clone();
-                        window.sidebar.on_collapsed(move || {
-                            if let Some(page) = weak.upgrade().and_then(|w| w.page()) {
-                                page.focus();
-                            }
-                        });
                     }
                 }
             }

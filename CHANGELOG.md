@@ -13,7 +13,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 - Le programme ne s'interrompt plus sur une erreur quand le bus de session s'arrête, à la fin de la session.
 - Entrée ouvre la sélection faite avec Ctrl+A dans un dossier que l'on vient d'afficher.
-- Rétrécir la fenêtre ne donne plus le clavier à la barre latérale repliée.
+- Redimensionner la fenêtre ne fait plus perdre le clavier à la liste des fichiers.
 
 ## [0.1.0] - 2026-12-24
 
