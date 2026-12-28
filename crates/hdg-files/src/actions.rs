@@ -67,7 +67,7 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Entrée", "Ouvrir"),
             ("Ctrl+Entrée", "Ouvrir dans un nouvel onglet"),
             ("Espace", "Aperçu"),
-            ("F2", "Renommer (par lot si plusieurs éléments)"),
+            ("F2", "Renommer (par lot si plusieurs éléments), ou le signet qui a le focus"),
             ("Ctrl+C / Ctrl+X / Ctrl+V", "Copier, couper, coller"),
             ("Ctrl+M", "Créer un lien"),
             ("Ctrl+Maj+N", "Nouveau dossier"),

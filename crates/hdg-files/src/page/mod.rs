@@ -2,6 +2,7 @@
 
 mod cells;
 mod columns;
+mod drops;
 mod input;
 mod loading;
 
@@ -23,7 +24,8 @@ use crate::location::Location;
 
 pub use cells::set_class;
 pub use columns::kind_name;
-pub use input::{Choice, VIEW_KEYS, accept_drops, follow_drag, popup};
+pub use drops::{Choice, accept_drops, accept_trash, follow_drag, watch_drag};
+pub use input::{VIEW_KEYS, popup};
 
 const GRID_SIZES: [i32; 5] = [48, 64, 96, 144, 224];
 const LIST_SIZES: [i32; 5] = [16, 24, 32, 48, 64];

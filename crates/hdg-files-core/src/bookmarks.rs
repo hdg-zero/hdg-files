@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use gio::prelude::*;
 
 use crate::fsutil;
+use crate::probe::{Links, Probe, UI_WAIT, probe};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bookmark {
@@ -29,6 +30,17 @@ impl Bookmark {
         let name = name.trim();
         self.label = (!name.is_empty() && name != self.folder_name()).then(|| name.to_owned());
     }
+}
+
+/// Pour chaque dossier, a-t-il disparu ? Les partages ne sont pas interrogés, car cela lancerait
+/// leur montage : ils comptent comme présents.
+pub fn missing(folders: &[PathBuf]) -> Vec<bool> {
+    let mounts = fsutil::mounts();
+    let gone = |path: &PathBuf| {
+        fsutil::is_on_local_disk(&mounts, path)
+            && matches!(probe(path, Links::Follow, UI_WAIT), Probe::Missing)
+    };
+    folders.iter().map(gone).collect()
 }
 
 /// Place le signet `uri` juste avant ou juste après `anchor`. Renvoie `false` si rien ne change.
@@ -134,6 +146,13 @@ mod tests {
             assert_eq!(bookmark.label, None);
             assert_eq!(bookmark.name(), "a b");
         }
+    }
+
+    #[test]
+    fn finds_missing_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folders = [tmp.path().to_path_buf(), tmp.path().join("perdu")];
+        assert_eq!(missing(&folders), [false, true]);
     }
 
     #[test]

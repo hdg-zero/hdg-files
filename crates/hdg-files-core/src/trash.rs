@@ -249,6 +249,15 @@ fn home_device(home: &TrashDir) -> Option<u64> {
     Some(home.files_dir().metadata().ok()?.dev())
 }
 
+/// `path` est-il déjà dans une corbeille ? L'y remettre ferait perdre son emplacement d'origine.
+pub fn contains(path: &Path) -> bool {
+    path.starts_with(TrashDir::home().files_dir())
+        || path.components().any(|part| {
+            let name = part.as_os_str().as_bytes();
+            name == b".Trash" || name.starts_with(b".Trash-")
+        })
+}
+
 /// Tous les dossiers de corbeille existants : personnel puis volumes montés qui répondent.
 ///
 /// Peut attendre un volume : à appeler hors du thread de l'interface, comme [`list`] et
@@ -379,6 +388,13 @@ mod tests {
             let item = trash.put(&path).unwrap();
             assert_eq!(restore(&item).unwrap(), path);
         }
+    }
+
+    #[test]
+    fn recognizes_trashed_items() {
+        assert!(contains(&TrashDir::home().files_dir().join("a.txt")));
+        assert!(contains(Path::new("/mnt/cle/.Trash-1000/files/a.txt")));
+        assert!(!contains(Path::new("/mnt/cle/Trash/a.txt")));
     }
 
     #[test]

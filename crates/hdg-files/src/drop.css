@@ -1,3 +1,8 @@
+/* GTK garde pendant un glissement le survol d'avant : seule la cible doit ressortir. */
+.dragging .sidebar-list row:hover:not(:selected):not(.drop-folder),
+.dragging .files-grid > child:hover:not(:selected):not(.drop-folder),
+.dragging .files-list > listview > row:hover:not(:selected):not(.drop-folder) { background: none; }
+
 /* Cible d'un dépôt. Chargé en dernier : l'emporte sur le survol et la sélection. */
 .drop-folder,
 .pathbar button.drop-folder:hover,

@@ -337,11 +337,7 @@ pub fn free_space(path: &Path) -> Option<u64> {
 
 /// `path` est-il sur un volume que l'on peut interroger sans réveiller un réseau ? Un automontage
 /// en attente, un partage ou un système FUSE répond non. Ne touche pas au volume.
-pub fn is_on_local_disk(path: &Path) -> bool {
-    on_local_disk(&mounts(), path)
-}
-
-fn on_local_disk(mounts: &[Mount], path: &Path) -> bool {
+pub fn is_on_local_disk(mounts: &[Mount], path: &Path) -> bool {
     // À chemin égal, le dernier montage recouvre les autres.
     let mount = mounts
         .iter()
@@ -421,7 +417,7 @@ mod tests {
             mount("/mnt/nas", "cifs"),
             mount("/mnt/usb", "fuseblk"),
         ];
-        let local = |path: &str| on_local_disk(&mounts, Path::new(path));
+        let local = |path: &str| is_on_local_disk(&mounts, Path::new(path));
         assert!(local("/home/a"));
         assert!(local("/mnt/medias2"));
         for path in ["/mnt/medias/films", "/mnt/nas", "/mnt/usb/x"] {

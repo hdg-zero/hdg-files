@@ -5,23 +5,14 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use hdg_files_core::bookmarks::{self, Bookmark};
-use hdg_files_core::fsutil;
 use hdg_files_core::ops::native_path;
 use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 
-use crate::app;
 use crate::host::{Host, HostRef};
 use crate::location::{Location, USER_DIRS, folder_icon};
-use crate::page::{self, Choice, accept_drops};
+use crate::page::{self, accept_drops, accept_trash};
 use crate::window::Window;
-use crate::{dialogs, jobs, launch};
-
-/// Signet glissé dans la liste, désigné par son adresse. Un type à part : ni les dossiers ni les
-/// autres applications ne le prennent pour un fichier à déplacer.
-#[derive(Clone, glib::Boxed)]
-#[boxed_type(name = "HdgDraggedBookmark")]
-struct Dragged(String);
+use crate::{app, bookmark_row, jobs, launch};
 
 /// Ce qu'ouvre une ligne.
 #[derive(Clone)]
@@ -33,12 +24,54 @@ enum Target {
     Volume(gio::Volume),
 }
 
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Place(a), Self::Place(b)) => a == b,
+            (Self::Bookmark(_, a), Self::Bookmark(_, b)) => a == b,
+            (Self::Mount(a), Self::Mount(b)) => a == b,
+            (Self::Volume(a), Self::Volume(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Contenu d'une ligne. Deux lignes égales s'affichent et se comportent de la même façon.
+#[derive(Clone, PartialEq)]
+enum Line {
+    Section(&'static str),
+    Entry {
+        title: String,
+        icon: String,
+        target: Target,
+        /// Avec un bouton pour démonter ou éjecter.
+        ejectable: bool,
+    },
+}
+
+impl Line {
+    fn new(title: impl Into<String>, icon: impl Into<String>, target: Target) -> Self {
+        Self::Entry { title: title.into(), icon: icon.into(), target, ejectable: false }
+    }
+
+    fn place(location: Location) -> Self {
+        Self::new(location.title(), location.icon(), Target::Place(location))
+    }
+
+    fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Section(_) => None,
+            Self::Entry { target, .. } => Some(target),
+        }
+    }
+}
+
 pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
     pub jobs: gtk::Revealer,
     jobs_box: gtk::Box,
     list: gtk::ListBox,
-    rows: RefCell<Vec<(gtk::ListBoxRow, Target)>>,
+    rows: RefCell<Vec<(gtk::ListBoxRow, Line)>>,
     host: HostRef,
     rebuild_pending: Cell<bool>,
 }
@@ -92,7 +125,7 @@ impl Sidebar {
     }
 
     fn target_of(&self, row: &gtk::ListBoxRow) -> Option<Target> {
-        self.rows.borrow().iter().find(|(r, _)| r == row).map(|(_, t)| t.clone())
+        self.rows.borrow().iter().find(|(r, _)| r == row).and_then(|(_, l)| l.target().cloned())
     }
 
     /// Reconstruit la liste au prochain tour : les événements de volumes arrivent en rafale.
@@ -113,29 +146,57 @@ impl Sidebar {
         });
     }
 
+    /// Met la liste à jour en ne remplaçant que les lignes qui changent : une ligne survolée ou
+    /// visée par un glissement reste en place.
     fn build(self: &Rc<Self>) {
-        self.rows.borrow_mut().clear();
-        self.list.remove_all();
-        let state = app::state();
+        let lines = self.lines();
+        let (start, removed) = {
+            let rows = self.rows.borrow();
+            let same = |((_, old), new): &(&(gtk::ListBoxRow, Line), &Line)| old == *new;
+            let start = rows.iter().zip(&lines).take_while(same).count();
+            let end = rows[start..].iter().rev().zip(lines[start..].iter().rev());
+            (start, start..rows.len() - end.take_while(same).count())
+        };
+        let added = start..lines.len() + removed.end - self.rows.borrow().len();
+        for (row, _) in self.rows.borrow_mut().drain(removed) {
+            self.list.remove(&row);
+        }
+        for (index, line) in added.clone().zip(&lines[added]) {
+            let row = self.row(line);
+            self.list.insert(&row, index as i32);
+            self.rows.borrow_mut().insert(index, (row, line.clone()));
+        }
 
-        self.place(Location::home());
-        self.place(Location::Recent);
-        self.place(Location::Starred);
+        let rows = self.rows.borrow();
+        let folders = rows.iter().filter_map(|(row, line)| match line.target()? {
+            Target::Bookmark(file, _) => Some((row.downgrade(), native_path(file)?)),
+            _ => None,
+        });
+        bookmark_row::mark_missing(folders.collect());
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let state = app::state();
+        let mut lines = vec![
+            Line::place(Location::home()),
+            Line::place(Location::Recent),
+            Line::place(Location::Starred),
+        ];
         let home = glib::home_dir();
+        // Sur un partage injoignable, le dossier reste affiché : seule son absence le retire.
+        let present = |path: &std::path::Path| match probe(path, Links::Follow, UI_WAIT) {
+            Probe::Found(metadata) => metadata.is_dir(),
+            Probe::Missing => false,
+            Probe::Waiting => true,
+        };
         for (dir, name, icon) in USER_DIRS {
             // « Modèles » sert aux nouveaux documents, pas à la navigation.
             if dir == glib::UserDirectory::Templates {
                 continue;
             }
-            // Sur un partage injoignable, le dossier reste affiché : seule son absence le retire.
-            let present = |path: &std::path::Path| match probe(path, Links::Follow, UI_WAIT) {
-                Probe::Found(metadata) => metadata.is_dir(),
-                Probe::Missing => false,
-                Probe::Waiting => true,
-            };
             if let Some(path) = glib::user_special_dir(dir).filter(|p| *p != home && present(p)) {
                 let location = Location::Folder(gio::File::for_path(path));
-                self.add(name, icon, Target::Place(location), None);
+                lines.push(Line::new(name, icon, Target::Place(location)));
             }
         }
         // Le sélecteur n'offre pas un fichier supprimé à une application.
@@ -143,72 +204,60 @@ impl Sidebar {
             state.check_trash();
             let full = state.trash_full.get();
             let icon = if full { "user-trash-full-symbolic" } else { "user-trash-symbolic" };
-            self.add("Corbeille", icon, Target::Place(Location::Trash), None);
+            lines.push(Line::new("Corbeille", icon, Target::Place(Location::Trash)));
         }
 
-        let bookmarks = state.bookmarks.borrow().clone();
+        let bookmarks = state.bookmarks.borrow();
         if !bookmarks.is_empty() {
-            self.section("Signets");
+            lines.push(Line::Section("Signets"));
         }
-        for bookmark in bookmarks {
+        lines.extend(bookmarks.iter().map(|bookmark| {
             let file = gio::File::for_uri(&bookmark.uri);
-            self.add(
-                &bookmark.name(),
-                folder_icon(&file),
-                Target::Bookmark(file, bookmark.uri),
-                None,
-            );
-        }
+            let icon = folder_icon(&file);
+            Line::new(bookmark.name(), icon, Target::Bookmark(file, bookmark.uri.clone()))
+        }));
 
-        self.section("Appareils");
-        self.place(Location::Folder(gio::File::for_path("/")));
-        self.volumes(&state.volumes);
-        self.section("Réseau");
-        self.place(Location::Folder(gio::File::for_uri("network:///")));
+        lines.push(Line::Section("Appareils"));
+        lines.push(Line::place(Location::Folder(gio::File::for_path("/"))));
+        self.add_volumes(&state.volumes, &mut lines);
+        lines.push(Line::Section("Réseau"));
+        lines.push(Line::place(Location::Folder(gio::File::for_uri("network:///"))));
+        lines
     }
 
-    fn volumes(self: &Rc<Self>, monitor: &gio::VolumeMonitor) {
+    fn add_volumes(&self, monitor: &gio::VolumeMonitor, lines: &mut Vec<Line>) {
+        let manager = self.host.manager().is_some();
+        let mounted = |title: glib::GString, icon: String, mount: gio::Mount| Line::Entry {
+            title: title.into(),
+            icon,
+            ejectable: manager && (mount.can_unmount() || mount.can_eject()),
+            target: Target::Mount(mount),
+        };
         let mut seen: Vec<gio::Mount> = Vec::new();
         for volume in monitor.volumes() {
             let icon = symbolic(&volume.symbolic_icon(), "drive-harddisk-symbolic");
             match volume.get_mount() {
                 Some(mount) => {
-                    let eject = self.unmount_button(&mount);
-                    self.add(&volume.name(), &icon, Target::Mount(mount.clone()), eject);
+                    lines.push(mounted(volume.name(), icon, mount.clone()));
                     seen.push(mount);
                 }
-                None => self.add(&volume.name(), &icon, Target::Volume(volume), None),
+                None => lines.push(Line::new(volume.name(), icon, Target::Volume(volume))),
             }
         }
         // Montages sans volume : partages réseau, images disque.
         for mount in monitor.mounts() {
             if !mount.is_shadowed() && !seen.contains(&mount) {
                 let icon = symbolic(&mount.symbolic_icon(), "folder-remote-symbolic");
-                let eject = self.unmount_button(&mount);
-                self.add(&mount.name(), &icon, Target::Mount(mount), eject);
+                lines.push(mounted(mount.name(), icon, mount));
             }
         }
     }
 
-    fn section(&self, title: &str) {
-        let label =
-            gtk::Label::builder().label(title).xalign(0.0).css_classes(["sidebar-section"]).build();
-        let row = gtk::ListBoxRow::builder()
-            .child(&label)
-            .selectable(false)
-            .activatable(false)
-            .can_target(false)
-            .focusable(false)
-            .build();
-        self.list.append(&row);
-    }
-
-    fn place(self: &Rc<Self>, location: Location) {
-        let (title, icon) = (location.title(), location.icon());
-        self.add(&title, icon, Target::Place(location), None);
-    }
-
-    fn add(self: &Rc<Self>, title: &str, icon: &str, target: Target, end: Option<gtk::Button>) {
+    fn row(self: &Rc<Self>, line: &Line) -> gtk::ListBoxRow {
+        let (title, icon, target, ejectable) = match line {
+            Line::Section(title) => return section_row(title),
+            Line::Entry { title, icon, target, ejectable } => (title, icon, target, *ejectable),
+        };
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 11);
         content.append(&gtk::Image::from_icon_name(icon));
         let label = gtk::Label::builder()
@@ -218,51 +267,34 @@ impl Sidebar {
             .ellipsize(pango::EllipsizeMode::Middle)
             .build();
         content.append(&label);
-        if let Some(end) = end {
-            content.append(&end);
-        }
         let row = gtk::ListBoxRow::builder().child(&content).build();
         row.update_property(&[gtk::accessible::Property::Label(title)]);
-        match &target {
-            Target::Place(Location::Trash) => self.accept_trash(&row),
+        match target {
+            // La liste des machines du réseau n'est pas un dossier où écrire.
+            Target::Place(Location::Folder(file)) if file.has_uri_scheme("network") => {}
+            Target::Place(Location::Trash) => accept_trash(&row, self.host.clone()),
             Target::Place(Location::Folder(file)) | Target::Bookmark(file, _) => {
                 row.set_tooltip_text(Some(&Location::Folder(file.clone()).text()));
                 accept_drops(&row, file.clone(), self.host.clone());
             }
-            Target::Mount(mount) => accept_drops(&row, mount.root(), self.host.clone()),
+            Target::Mount(mount) => {
+                if ejectable {
+                    content.append(&self.unmount_button(mount));
+                }
+                accept_drops(&row, mount.root(), self.host.clone());
+            }
             _ => {}
         }
         if self.host.manager().is_some() {
-            self.add_clicks(&row, &target);
-            if let Target::Bookmark(file, uri) = &target {
-                add_reorder(&row, uri);
-                self.add_rename_key(&row, uri);
-                mark_missing(&row, file);
+            self.add_clicks(&row, target);
+            if let Target::Bookmark(_, uri) = target {
+                bookmark_row::setup(&row, uri, &self.host);
             }
         }
-        self.list.append(&row);
-        self.rows.borrow_mut().push((row, target));
+        row
     }
 
-    fn accept_trash(&self, row: &gtk::ListBoxRow) {
-        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::MOVE);
-        let host = self.host.clone();
-        target.connect_drop(move |_, value, _, _| {
-            match (host.manager(), value.get::<gdk::FileList>()) {
-                (Some(window), Ok(list)) => {
-                    jobs::trash(&window, list.files());
-                    true
-                }
-                _ => false,
-            }
-        });
-        row.add_controller(target);
-    }
-
-    fn unmount_button(self: &Rc<Self>, mount: &gio::Mount) -> Option<gtk::Button> {
-        if self.host.manager().is_none() || !mount.can_unmount() && !mount.can_eject() {
-            return None;
-        }
+    fn unmount_button(self: &Rc<Self>, mount: &gio::Mount) -> gtk::Button {
         let button = gtk::Button::builder()
             .icon_name("media-eject-symbolic")
             .tooltip_text(if mount.can_eject() { "Éjecter" } else { "Démonter" })
@@ -271,40 +303,18 @@ impl Sidebar {
             .build();
         let (weak, mount) = (Rc::downgrade(self), mount.clone());
         button.connect_clicked(move |button| {
-            button.set_sensitive(false);
-            if let Some(sidebar) = weak.upgrade() {
-                sidebar.unmount(mount.clone());
-            }
-        });
-        Some(button)
-    }
-
-    fn unmount(self: &Rc<Self>, mount: gio::Mount) {
-        let Some(window) = self.host.manager() else { return };
-        // Un onglet ouvert sur le volume le garderait occupé.
-        let root = mount.root();
-        for page in app::state().pages.borrow().clone() {
-            page.leave(&root);
-        }
-        let operation = gtk::MountOperation::new(Some(&window.widget));
-        let sidebar = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let flags = gio::MountUnmountFlags::NONE;
-            let name = mount.name();
-            let result = if mount.can_eject() {
-                mount.eject_with_operation_future(flags, Some(&operation)).await
-            } else {
-                mount.unmount_with_operation_future(flags, Some(&operation)).await
+            let Some(window) = weak.upgrade().and_then(|sidebar| sidebar.host.manager()) else {
+                return;
             };
-            match result {
-                Ok(()) => window.toast(&format!("« {name} » peut être retiré")),
-                Err(e) if e.matches(gio::IOErrorEnum::FailedHandled) => {}
-                Err(e) => window.toast(&format!("« {name} » reste monté : {}", e.message())),
-            }
-            if let Some(sidebar) = sidebar.upgrade() {
-                sidebar.rebuild();
-            }
+            button.set_sensitive(false);
+            let (button, mount) = (button.clone(), mount.clone());
+            glib::spawn_future_local(async move {
+                unmount(window, mount).await;
+                // La ligne reste si le volume est occupé.
+                button.set_sensitive(true);
+            });
         });
+        button
     }
 
     fn open(self: &Rc<Self>, target: &Target, new_tab: bool) {
@@ -356,29 +366,6 @@ impl Sidebar {
         row.add_controller(click);
     }
 
-    /// F2 renomme le signet qui a le clavier.
-    fn add_rename_key(self: &Rc<Self>, row: &gtk::ListBoxRow, uri: &str) {
-        let (weak, uri) = (Rc::downgrade(self), uri.to_owned());
-        let action = gtk::CallbackAction::new(move |_, _| {
-            if let Some(window) = weak.upgrade().and_then(|sidebar| sidebar.host.manager()) {
-                rename_bookmark(&window, uri.clone());
-            }
-            glib::Propagation::Stop
-        });
-        let keys = gtk::ShortcutController::new();
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("F2"),
-            Some(action),
-        ));
-        row.add_controller(keys);
-    }
-
-    fn rename(&self, target: &Target) {
-        if let (Target::Bookmark(_, uri), Some(window)) = (target, self.host.manager()) {
-            rename_bookmark(&window, uri.clone());
-        }
-    }
-
     /// Menu contextuel d'une ligne, avec ses propres actions.
     fn menu(self: &Rc<Self>, row: &gtk::Widget, target: &Target, x: f64, y: f64) {
         let group = gio::SimpleActionGroup::new();
@@ -400,18 +387,28 @@ impl Sidebar {
         add("Ouvrir", "open", on(|s, t| s.open(t, false)));
         add("Ouvrir dans un nouvel onglet", "open-tab", on(|s, t| s.open(t, true)));
         match target {
-            Target::Bookmark(..) => {
-                add("Renommer…", "rename", on(|s, t| s.rename(t)));
-                add("Monter", "up", on(|_, t| move_bookmark(t, -1)));
-                add("Descendre", "down", on(|_, t| move_bookmark(t, 1)));
-                add("Retirer des signets", "remove", on(|_, t| remove_bookmark(t)));
+            Target::Bookmark(_, uri) => {
+                let with = |run: fn(&str)| -> Box<dyn Fn()> {
+                    let uri = uri.clone();
+                    Box::new(move || run(&uri))
+                };
+                let (host, name) = (self.host.clone(), uri.clone());
+                let rename = move || {
+                    if let Some(window) = host.manager() {
+                        bookmark_row::rename(&window, name.clone());
+                    }
+                };
+                add("Renommer…", "rename", Box::new(rename));
+                add("Monter", "up", with(|uri| bookmark_row::shift(uri, -1)));
+                add("Descendre", "down", with(|uri| bookmark_row::shift(uri, 1)));
+                add("Retirer des signets", "remove", with(bookmark_row::remove));
             }
             Target::Mount(mount) => {
                 if mount.can_unmount() || mount.can_eject() {
                     let label = if mount.can_eject() { "Éjecter" } else { "Démonter" };
                     let unmount = on(|s, t| {
-                        if let Target::Mount(mount) = t {
-                            s.unmount(mount.clone());
+                        if let (Target::Mount(mount), Some(window)) = (t, s.host.manager()) {
+                            glib::spawn_future_local(unmount(window, mount.clone()));
                         }
                     });
                     add(label, "unmount", unmount);
@@ -438,11 +435,11 @@ impl Sidebar {
 
     pub fn select(&self, location: &Location) {
         let rows = self.rows.borrow();
-        let row = rows.iter().find(|(_, target)| match target {
-            Target::Place(place) => place == location,
-            Target::Bookmark(file, _) => location.folder().is_some_and(|f| f.equal(file)),
-            Target::Mount(mount) => location.folder().is_some_and(|f| f.equal(&mount.root())),
-            Target::Volume(_) => false,
+        let row = rows.iter().find(|(_, line)| match line.target() {
+            Some(Target::Place(place)) => place == location,
+            Some(Target::Bookmark(file, _)) => location.folder().is_some_and(|f| f.equal(file)),
+            Some(Target::Mount(mount)) => location.folder().is_some_and(|f| f.equal(&mount.root())),
+            Some(Target::Volume(_)) | None => false,
         });
         self.list.select_row(row.map(|(row, _)| row));
     }
@@ -469,6 +466,39 @@ impl Sidebar {
             child = extra.next_sibling();
             self.jobs_box.remove(&extra);
         }
+    }
+}
+
+fn section_row(title: &str) -> gtk::ListBoxRow {
+    let label =
+        gtk::Label::builder().label(title).xalign(0.0).css_classes(["sidebar-section"]).build();
+    gtk::ListBoxRow::builder()
+        .child(&label)
+        .selectable(false)
+        .activatable(false)
+        .can_target(false)
+        .focusable(false)
+        .build()
+}
+
+async fn unmount(window: Rc<Window>, mount: gio::Mount) {
+    // Un onglet ouvert sur le volume le garderait occupé.
+    let root = mount.root();
+    for page in app::state().pages.borrow().clone() {
+        page.leave(&root);
+    }
+    let operation = gtk::MountOperation::new(Some(&window.widget));
+    let flags = gio::MountUnmountFlags::NONE;
+    let name = mount.name();
+    let result = if mount.can_eject() {
+        mount.eject_with_operation_future(flags, Some(&operation)).await
+    } else {
+        mount.unmount_with_operation_future(flags, Some(&operation)).await
+    };
+    match result {
+        Ok(()) => window.toast(&format!("« {name} » peut être retiré")),
+        Err(e) if e.matches(gio::IOErrorEnum::FailedHandled) => {}
+        Err(e) => window.toast(&format!("« {name} » reste monté : {}", e.message())),
     }
 }
 
@@ -528,110 +558,4 @@ fn symbolic(icon: &gio::Icon, fallback: &str) -> String {
     icon.downcast_ref::<gio::ThemedIcon>()
         .and_then(|i| i.names().first().map(ToString::to_string))
         .unwrap_or_else(|| fallback.to_owned())
-}
-
-fn rename_bookmark(window: &Rc<Window>, uri: String) {
-    let find = move |list: &[Bookmark]| list.iter().position(|b| b.uri == uri);
-    let mut list = app::state().bookmarks.borrow().clone();
-    let Some(bookmark) = find(&list).map(|i| list.swap_remove(i)) else { return };
-    let window = Rc::clone(window);
-    glib::spawn_future_local(async move {
-        let Some(name) = dialogs::ask_bookmark_name(&window.widget, &bookmark).await else {
-            return;
-        };
-        // La liste a pu changer pendant la saisie.
-        let state = app::state();
-        let mut list = state.bookmarks.borrow().clone();
-        if let Some(index) = find(&list) {
-            list[index].rename(&name);
-            state.set_bookmarks(list);
-        }
-    });
-}
-
-/// Glisser un signet entre deux autres change son rang.
-fn add_reorder(row: &gtk::ListBoxRow, uri: &str) {
-    let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
-    let dragged = Dragged(uri.to_owned());
-    source.connect_prepare(move |source, _, _| {
-        // L'icône seule : la ligne entière cacherait le trait qui montre la place.
-        let icon = source.widget().and_then(|row| row.first_child()?.first_child());
-        source.set_icon(Some(&gtk::WidgetPaintable::new(icon.as_ref()).current_image()), -10, -10);
-        Some(gdk::ContentProvider::for_value(&dragged.to_value()))
-    });
-    row.add_controller(source);
-
-    let mark = |target: &gtk::DropTarget, after: Option<bool>| {
-        if let Some(row) = target.widget() {
-            page::set_class(&row, "drop-before", after == Some(false));
-            page::set_class(&row, "drop-after", after == Some(true));
-        }
-    };
-    let is_after = |target: &gtk::DropTarget, y: f64| {
-        target.widget().is_some_and(|r| y * 2.0 > r.height().into())
-    };
-    let target = gtk::DropTarget::new(Dragged::static_type(), gdk::DragAction::MOVE);
-    target.set_preload(true);
-    let anchor = uri.to_owned();
-    page::follow_drag(&target, move |target, _, y| match target.value_as::<Dragged>() {
-        None => Choice::Waiting,
-        Some(dragged) if dragged.0 == anchor => Choice::Action(gdk::DragAction::empty()),
-        Some(_) => {
-            mark(target, Some(is_after(target, y)));
-            Choice::Action(gdk::DragAction::MOVE)
-        }
-    });
-    target.connect_leave(move |target| mark(target, None));
-    let anchor = uri.to_owned();
-    target.connect_drop(move |target, value, _, y| {
-        mark(target, None);
-        let Ok(dragged) = value.get::<Dragged>() else { return false };
-        let state = app::state();
-        let mut list = state.bookmarks.borrow().clone();
-        let changed = bookmarks::reorder(&mut list, &dragged.0, &anchor, is_after(target, y));
-        if changed {
-            state.set_bookmarks(list);
-        }
-        changed
-    });
-    row.add_controller(target);
-}
-
-/// Estompe un signet dont le dossier n'existe plus. Un partage n'est pas interrogé : chaque
-/// ouverture de fenêtre tenterait de le monter.
-fn mark_missing(row: &gtk::ListBoxRow, file: &gio::File) {
-    let Some(path) = native_path(file) else { return };
-    let row = row.downgrade();
-    glib::spawn_future_local(async move {
-        let text = path.to_string_lossy().into_owned();
-        let missing = gio::spawn_blocking(move || {
-            fsutil::is_on_local_disk(&path)
-                && matches!(probe(&path, Links::Follow, UI_WAIT), Probe::Missing)
-        });
-        if let (Ok(true), Some(row)) = (missing.await, row.upgrade()) {
-            row.add_css_class("missing");
-            row.set_tooltip_text(Some(&format!(
-                "{text}\nDossier introuvable : déplacé, renommé ou supprimé"
-            )));
-        }
-    });
-}
-
-fn move_bookmark(target: &Target, offset: isize) {
-    let Target::Bookmark(_, uri) = target else { return };
-    let state = app::state();
-    let mut list = state.bookmarks.borrow().clone();
-    let Some(index) = list.iter().position(|b| b.uri == *uri) else { return };
-    if let Some(other) = index.checked_add_signed(offset).filter(|i| *i < list.len()) {
-        list.swap(index, other);
-        state.set_bookmarks(list);
-    }
-}
-
-fn remove_bookmark(target: &Target) {
-    let Target::Bookmark(_, uri) = target else { return };
-    let state = app::state();
-    let mut list = state.bookmarks.borrow().clone();
-    list.retain(|b| b.uri != *uri);
-    state.set_bookmarks(list);
 }

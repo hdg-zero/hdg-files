@@ -20,12 +20,9 @@ use std::time::{Duration, Instant};
 /// réponse d'un disque local.
 pub const UI_WAIT: Duration = Duration::from_millis(50);
 
-/// Âge à partir duquel [`probe_recent`] relit le disque.
+/// Âge à partir duquel [`probe_recent`] relit le disque. Assez long pour recueillir la réponse d'un
+/// volume lent que l'on redemande, assez court pour voir un changement.
 const FRESH: Duration = Duration::from_secs(2);
-
-/// Délai pendant lequel l'ancienne réponse sert encore si la relecture tarde. Un volume lent
-/// reste ainsi utilisable, et un volume qui vient de disparaître finit par ne plus répondre.
-const GRACE: Duration = Duration::from_secs(2);
 
 /// Au-delà, une réponse que personne ne demande est oubliée.
 const FORGET: Duration = Duration::from_secs(30);
@@ -59,8 +56,6 @@ struct Request {
     /// Réponse et date de réception.
     answer: Mutex<Option<(Instant, Option<Metadata>)>>,
     ready: Condvar,
-    /// Réponse précédente, `None` si elle manque ou si l'appelant n'en veut pas.
-    previous: Option<Option<Metadata>>,
 }
 
 impl Request {
@@ -76,8 +71,7 @@ impl Request {
             .ready
             .wait_timeout_while(lock(&self.answer), left, |a| a.is_none())
             .unwrap_or_else(PoisonError::into_inner);
-        let previous = self.previous.as_ref().filter(|_| self.started.elapsed() < GRACE);
-        match answer.as_ref().map(|(_, metadata)| metadata).or(previous) {
+        match answer.as_ref().map(|(_, metadata)| metadata) {
             Some(Some(metadata)) => Probe::Found(metadata.clone()),
             Some(None) => Probe::Missing,
             None => Probe::Waiting,
@@ -105,20 +99,13 @@ impl Prober {
         let mut requests = lock(&self.requests);
         requests.retain(|_, request| !request.is_older_than(FORGET));
         let key = (path.to_path_buf(), links);
-        let mut previous = None;
-        if let Some(request) = requests.get(&key) {
-            if !request.is_older_than(max_age) {
-                return Arc::clone(request);
-            }
-            if !max_age.is_zero() {
-                previous = lock(&request.answer).as_ref().map(|(_, metadata)| metadata.clone());
-            }
+        if let Some(request) = requests.get(&key).filter(|r| !r.is_older_than(max_age)) {
+            return Arc::clone(request);
         }
         let request = Arc::new(Request {
             started: Instant::now(),
             answer: Mutex::new(None),
             ready: Condvar::new(),
-            previous,
         });
         let (read, path, shared) = (self.read, key.0.clone(), Arc::clone(&request));
         let spawned = std::thread::Builder::new().name("probe".into()).spawn(move || {
@@ -222,25 +209,5 @@ mod tests {
         assert!(matches!(probe(&dir, Links::Follow, wait), Probe::Found(_)));
         std::fs::remove_dir(&dir).unwrap();
         assert!(matches!(probe(&dir, Links::Follow, wait), Probe::Missing));
-    }
-
-    #[test]
-    fn previous_answer_covers_a_slow_refresh() {
-        static READS: AtomicUsize = AtomicUsize::new(0);
-        let prober = Prober::new(|path, _| {
-            if READS.fetch_add(1, Ordering::SeqCst) > 0 {
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            path.metadata()
-        });
-        let age = Duration::from_millis(1);
-        let root = Path::new("/");
-        let first = prober.probe(root, Links::Keep, Duration::from_secs(10), age);
-        assert!(matches!(first, Probe::Found(_)));
-        std::thread::sleep(age * 5);
-        let second = prober.probe(root, Links::Keep, Duration::ZERO, age);
-        assert!(matches!(second, Probe::Found(_)));
-        // Sans réponse récente acceptée, la relecture en cours est attendue.
-        assert!(prober.probe(root, Links::Follow, Duration::ZERO, Duration::ZERO).is_waiting());
     }
 }

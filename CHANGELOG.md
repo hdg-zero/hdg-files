@@ -7,7 +7,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Ajouté
 
 - **Signets** : les glisser l'un entre l'autre change leur ordre, et « Renommer… » (menu contextuel ou F2) change leur nom affiché sans toucher au dossier. Un nom vide reprend celui du dossier.
-- Un signet dont le dossier local a été déplacé, renommé ou supprimé par une autre application est estompé.
+- Un signet dont le dossier local a été déplacé, renommé ou supprimé par une autre application est estompé, et redevient normal si le dossier réapparaît.
+- La corbeille de la barre latérale se surligne comme les autres cibles d'un dépôt, et refuse les éléments qui s'y trouvent déjà.
 
 ### Corrigé
 
@@ -16,6 +17,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Pendant un glisser-déposer, un signet lent à répondre devient une cible dès que son volume répond, sans avoir à bouger la souris.
 - Le surlignement d'une cible de dépôt n'est plus masqué par celui du survol ou de la sélection.
 - Une cible de dépôt est surlignée dès que la souris y entre, et un signet dont le dossier n'existe plus refuse le dépôt au lieu d'échouer après coup.
+- La ligne survolée au début d'un glissement ne reste plus colorée pendant qu'une autre est visée.
+- Une cible n'est plus refusée, ni un déplacement changé en copie, à cause de l'action retenue pour la cible survolée juste avant.
+- La barre latérale ne remplace que les lignes qui changent : un montage ou une opération terminée n'efface plus le surlignement en cours.
+- Thème « Verre noir » : la ligne sélectionnée réagit au survol. Un signet estompé garde un fond de survol normal.
+- « Réseau » n'accepte plus de dépôt, qui échouait toujours.
 
 ## [0.2.0] - 2026-12-26
 
