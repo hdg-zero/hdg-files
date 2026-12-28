@@ -2,7 +2,12 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [SemVer](https://semver.org/lang/fr/).
 
-## [0.2.1] - 2026-12-28
+## [0.3.0] - 2026-12-28
+
+### Ajouté
+
+- **Signets** : les glisser l'un entre l'autre change leur ordre, et « Renommer… » (menu contextuel ou F2) change leur nom affiché sans toucher au dossier. Un nom vide reprend celui du dossier.
+- Un signet dont le dossier local a été déplacé, renommé ou supprimé par une autre application est estompé.
 
 ### Corrigé
 
@@ -10,6 +15,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un dossier qui tarde à répondre affiche l'attente, et non plus les fichiers du dossier précédent.
 - Pendant un glisser-déposer, un signet lent à répondre devient une cible dès que son volume répond, sans avoir à bouger la souris.
 - Le surlignement d'une cible de dépôt n'est plus masqué par celui du survol ou de la sélection.
+- Une cible de dépôt est surlignée dès que la souris y entre, et un signet dont le dossier n'existe plus refuse le dépôt au lieu d'échouer après coup.
 
 ## [0.2.0] - 2026-12-26
 
@@ -39,6 +45,6 @@ Première version.
 - **Intégration** : service D-Bus `org.freedesktop.FileManager1`, activation par D-Bus, `--set-default`, analyse d'un dossier avec `hdg-disk`.
 - **Apparence** : thème « Verre noir » de hdg-hyprland avec ses sept accents, ou thème Adwaita du système ; disposition adaptée aux tuiles étroites.
 
-[0.2.1]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.2.1
+[0.3.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.1.0

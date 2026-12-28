@@ -1,6 +1,6 @@
 # Maintainer: hdg-zero
 pkgname=hdg-files
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland : rapide, annulable, proche de GNOME Fichiers"
 arch=('x86_64')
