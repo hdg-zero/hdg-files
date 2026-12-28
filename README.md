@@ -143,13 +143,17 @@ Installé dans `~/.local`, hdg-files n'est vu que par `xdg-desktop-portal` 1.21 
 | Touches | Effet | Touches | Effet |
 | :--- | :--- | :--- | :--- |
 | *frappe directe* | Rechercher | <kbd>Espace</kbd> | Aperçu |
-| <kbd>Ctrl</kbd>+<kbd>L</kbd>, <kbd>/</kbd> ou <kbd>~</kbd> | Saisir un chemin | <kbd>F2</kbd> | Renommer, par lot si plusieurs éléments |
+| <kbd>Ctrl</kbd>+<kbd>L</kbd>, <kbd>/</kbd> ou <kbd>~</kbd> | Saisir un chemin | <kbd>F2</kbd> | Renommer, par lot si plusieurs éléments ; ou le signet qui a le focus |
 | <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> | Précédent, suivant, parent | <kbd>Ctrl</kbd>+<kbd>Z</kbd>, <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>Z</kbd> | Annuler, rétablir |
 | <kbd>Ctrl</kbd>+<kbd>T</kbd>, <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>T</kbd> | Nouvel onglet, rouvrir | <kbd>Suppr</kbd>, <kbd>Maj</kbd>+<kbd>Suppr</kbd> | Corbeille, suppression définitive |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd>, <kbd>Ctrl</kbd>+<kbd>2</kbd> | Liste, grille | <kbd>Alt</kbd>+<kbd>Entrée</kbd> | Propriétés |
 | <kbd>Ctrl</kbd>+<kbd>H</kbd> | Fichiers cachés | <kbd>F4</kbd> | Terminal dans le dossier |
 
 <kbd>F1</kbd> affiche la liste complète, qui se filtre aussi dans la [documentation interactive](https://hdg-zero.github.io/hdg-files/#raccourcis).
+
+**Glisser-déposer.** Déposer déplace sur le même volume et copie vers un autre ; <kbd>Ctrl</kbd> force la copie, <kbd>Maj</kbd> le déplacement. Dossiers, signets, volumes, barre de chemin et corbeille se surlignent quand ils acceptent le dépôt.
+
+**Signets.** <kbd>Ctrl</kbd>+<kbd>D</kbd> ajoute le dossier affiché. Glissez un signet entre deux autres pour changer son rang ; clic droit pour le renommer ou le retirer. Un signet estompé vise un dossier local qui n'existe plus.
 
 <table>
 <tr>
