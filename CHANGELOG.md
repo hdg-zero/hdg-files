@@ -2,6 +2,13 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [SemVer](https://semver.org/lang/fr/).
 
+## [0.2.1] - 2026-12-28
+
+### Corrigé
+
+- Un partage réseau injoignable ne fige plus la fenêtre : au survol de son signet pendant un glisser-déposer, après chaque opération (état de la corbeille), au démarrage et à l'ouverture de son dossier. Un volume qui ne répond pas refuse le dépôt.
+- Un dossier qui tarde à répondre affiche l'attente, et non plus les fichiers du dossier précédent.
+
 ## [0.2.0] - 2026-12-26
 
 ### Ajouté
@@ -30,5 +37,6 @@ Première version.
 - **Intégration** : service D-Bus `org.freedesktop.FileManager1`, activation par D-Bus, `--set-default`, analyse d'un dossier avec `hdg-disk`.
 - **Apparence** : thème « Verre noir » de hdg-hyprland avec ses sept accents, ou thème Adwaita du système ; disposition adaptée aux tuiles étroites.
 
+[0.2.1]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.2.1
 [0.2.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.1.0

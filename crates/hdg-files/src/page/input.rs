@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use hdg_files_core::ops::{Mode, native_path};
+use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 
 use super::cells::set_class;
 use super::{Page, zoom};
@@ -472,6 +473,11 @@ fn drop_action(target: &gtk::DropTarget, dest: &gio::File) -> gdk::DragAction {
     if files.iter().any(|f| f.equal(dest) || dest.has_prefix(f)) {
         return gdk::DragAction::empty();
     }
+    // Un volume qui ne répond pas ne peut rien recevoir, et l'interroger figerait la fenêtre.
+    let volume = volume_of(dest);
+    if volume == Volume::Unreachable {
+        return gdk::DragAction::empty();
+    }
     let keys = target.current_event_state();
     let wanted = if keys.contains(gdk::ModifierType::CONTROL_MASK) {
         gdk::DragAction::COPY
@@ -482,17 +488,32 @@ fn drop_action(target: &gtk::DropTarget, dest: &gio::File) -> gdk::DragAction {
         if !files.is_empty() && files.iter().all(|f| f.parent().is_some_and(|p| p.equal(dest))) {
             return gdk::DragAction::empty();
         }
-        if same_volume(files.first(), dest) { gdk::DragAction::MOVE } else { gdk::DragAction::COPY }
+        match files.first().map(volume_of) {
+            Some(Volume::Device(device)) if volume == Volume::Device(device) => {
+                gdk::DragAction::MOVE
+            }
+            _ => gdk::DragAction::COPY,
+        }
     };
     if offered.contains(wanted) { wanted } else { offered & gdk::DragAction::COPY }
 }
 
-fn same_volume(file: Option<&gio::File>, dest: &gio::File) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Volume {
+    Device(u64),
+    /// Emplacement distant ou fichier absent.
+    Unknown,
+    /// Pas de réponse à temps : partage hors de portée, disque qui démarre.
+    Unreachable,
+}
+
+/// Appelé à chaque mouvement de la souris pendant un glissement : ne bloque jamais longtemps.
+fn volume_of(file: &gio::File) -> Volume {
     use std::os::unix::fs::MetadataExt;
-    let device = |f: &gio::File| Some(native_path(f)?.symlink_metadata().ok()?.dev());
-    match file.map(device) {
-        Some(Some(device_id)) => device(dest) == Some(device_id),
-        _ => false,
+    match native_path(file).map(|path| probe(&path, Links::Keep, UI_WAIT)) {
+        Some(Probe::Found(metadata)) => Volume::Device(metadata.dev()),
+        Some(Probe::Waiting) => Volume::Unreachable,
+        Some(Probe::Missing) | None => Volume::Unknown,
     }
 }
 

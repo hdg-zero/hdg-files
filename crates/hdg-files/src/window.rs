@@ -477,6 +477,7 @@ impl Window {
                 self.sidebar.rebuild();
                 self.update_actions();
             }
+            Event::TrashIcon => self.sidebar.rebuild(),
             Event::Undo => {
                 self.menu_button.set_menu_model(Some(&menus::main()));
                 self.update_actions();

@@ -47,6 +47,7 @@ flowchart TB
         archive["archive.rs"]
         thumbnail["thumbnail.rs"]
         chooser["chooser/, portals_conf.rs<br>demandes du portail, activation"]
+        probe["probe.rs<br>métadonnées, attente bornée"]
         fsutil["fsutil.rs<br>reflink, renommage atomique"]
     end
     dbus --> app --> window --> page
@@ -56,10 +57,13 @@ flowchart TB
     thumbs --> thumbnail
     jobs --> ops & archive
     ops --> trash & fsutil
-    trash --> fsutil
+    trash --> fsutil & probe
+    page --> probe
 ```
 
 **Une règle** : le thread de l'interface ne touche jamais au disque pour lire un dossier, chercher ou copier. Le moteur ne connaît pas GTK ; il signale sa progression et pose ses questions par le trait `Observer`, ce qui permet de le tester sans écran.
+
+Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour choisir entre déplacer et copier au survol d'un dossier, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué. Un volume sans réponse refuse le dépôt.
 
 ## Afficher un dossier
 

@@ -78,6 +78,8 @@ pub struct Page {
     /// Éléments à sélectionner dès qu'ils apparaissent.
     pending_select: RefCell<Vec<String>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
+    /// Le dossier ne répondait pas encore quand il fallait le surveiller.
+    watch_pending: Cell<bool>,
     changed: RefCell<HashSet<String>>,
     flush_scheduled: Cell<bool>,
     cells: RefCell<Vec<cells::Bound>>,
@@ -189,6 +191,7 @@ impl Page {
             keep_top: Cell::new(false),
             pending_select: RefCell::default(),
             monitors: RefCell::default(),
+            watch_pending: Cell::new(false),
             changed: RefCell::default(),
             flush_scheduled: Cell::new(false),
             cells: RefCell::default(),
@@ -547,7 +550,7 @@ impl Page {
                 }
             }
             Event::Files { changed, select } => self.files_changed(changed, select),
-            Event::Undo | Event::Jobs => {}
+            Event::Undo | Event::Jobs | Event::TrashIcon => {}
         }
     }
 

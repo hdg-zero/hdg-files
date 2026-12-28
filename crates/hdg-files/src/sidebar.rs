@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use hdg_files_core::trash;
+use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 
 use crate::app;
 use crate::host::{Host, HostRef};
@@ -116,15 +116,22 @@ impl Sidebar {
             if dir == glib::UserDirectory::Templates {
                 continue;
             }
-            if let Some(path) = glib::user_special_dir(dir).filter(|p| *p != home && p.is_dir()) {
+            // Sur un partage injoignable, le dossier reste affiché : seule son absence le retire.
+            let present = |path: &std::path::Path| match probe(path, Links::Follow, UI_WAIT) {
+                Probe::Found(metadata) => metadata.is_dir(),
+                Probe::Missing => false,
+                Probe::Waiting => true,
+            };
+            if let Some(path) = glib::user_special_dir(dir).filter(|p| *p != home && present(p)) {
                 let location = Location::Folder(gio::File::for_path(path));
                 self.add(name, icon, Target::Place(location), None);
             }
         }
-        let icon =
-            if trash::is_empty() { "user-trash-symbolic" } else { "user-trash-full-symbolic" };
         // Le sélecteur n'offre pas un fichier supprimé à une application.
         if self.host.manager().is_some() {
+            state.check_trash();
+            let full = state.trash_full.get();
+            let icon = if full { "user-trash-full-symbolic" } else { "user-trash-symbolic" };
             self.add("Corbeille", icon, Target::Place(Location::Trash), None);
         }
 
