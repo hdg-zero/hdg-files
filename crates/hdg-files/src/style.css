@@ -10,7 +10,6 @@
 .files-list.data-table > listview > row > cell { border: none; }
 
 .cut, .hidden-file { opacity: .5; }
-.drop-folder { background: alpha(@accent_bg_color, .30); outline: 2px solid @accent_color; outline-offset: -2px; }
 
 .emblem { -gtk-icon-size: 12px; padding: 3px; border-radius: 99px; background: @popover_bg_color; }
 

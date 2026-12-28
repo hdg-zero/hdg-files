@@ -8,6 +8,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 - Un partage réseau injoignable ne fige plus la fenêtre : au survol de son signet pendant un glisser-déposer, après chaque opération (état de la corbeille), au démarrage et à l'ouverture de son dossier. Un volume qui ne répond pas refuse le dépôt.
 - Un dossier qui tarde à répondre affiche l'attente, et non plus les fichiers du dossier précédent.
+- Pendant un glisser-déposer, un signet lent à répondre devient une cible dès que son volume répond, sans avoir à bouger la souris.
+- Le surlignement d'une cible de dépôt n'est plus masqué par celui du survol ou de la sélection.
 
 ## [0.2.0] - 2026-12-26
 

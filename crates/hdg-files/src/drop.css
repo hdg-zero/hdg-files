@@ -1,0 +1,7 @@
+/* Cible d'un dépôt. Chargé en dernier : l'emporte sur le survol et la sélection. */
+.drop-folder,
+.pathbar button.drop-folder:hover,
+.sidebar-list row.drop-folder, .sidebar-list row.drop-folder:hover, .sidebar-list row.drop-folder:selected:hover,
+.files-grid > child.drop-folder:hover, .files-grid > child.drop-folder:selected:hover,
+.files-list > listview > row.drop-folder:hover, .files-list > listview > row.drop-folder:selected:hover {
+  background: alpha(@accent_bg_color, .30); outline: 2px solid @accent_color; outline-offset: -2px; }
