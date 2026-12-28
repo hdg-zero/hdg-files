@@ -67,7 +67,7 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
             ("Entrée", "Ouvrir"),
             ("Ctrl+Entrée", "Ouvrir dans un nouvel onglet"),
             ("Espace", "Aperçu"),
-            ("F2", "Renommer (par lot si plusieurs éléments)"),
+            ("F2", "Renommer (par lot si plusieurs éléments), ou le signet qui a le focus"),
             ("Ctrl+C / Ctrl+X / Ctrl+V", "Copier, couper, coller"),
             ("Ctrl+M", "Créer un lien"),
             ("Ctrl+Maj+N", "Nouveau dossier"),
@@ -298,7 +298,7 @@ const HANDLERS: [(&str, Handler); 60] = [
         }
     }),
     ("restore", |w, p| jobs::restore(w, trashed(p))),
-    ("empty-trash", |w, _| dialogs::confirm_purge(w, trash::list())),
+    ("empty-trash", |w, _| empty_trash(w)),
     ("star", |_, p| star(p, true)),
     ("unstar", |_, p| star(p, false)),
     ("bookmark", |_, p| {
@@ -482,6 +482,17 @@ fn open_all(window: &Rc<Window>, entries: Vec<Entry>, target: OpenIn) {
     if !files.is_empty() {
         launch::open(window, &files);
     }
+}
+
+/// La liste se lit hors de l'interface : la corbeille d'un volume peut être lente à répondre.
+fn empty_trash(window: &Rc<Window>) {
+    let window = Rc::downgrade(window);
+    glib::spawn_future_local(async move {
+        let items = gio::spawn_blocking(trash::list).await;
+        if let (Some(window), Ok(items)) = (window.upgrade(), items) {
+            dialogs::confirm_purge(&window, items);
+        }
+    });
 }
 
 fn trashed(page: &Page) -> Vec<trash::TrashedItem> {

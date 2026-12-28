@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use hdg_files_core::bookmarks::Bookmark;
 use hdg_files_core::{archive, names, ops};
 
 use super::{SUGGESTED, alert, batch};
@@ -64,6 +65,30 @@ async fn ask(
 
     let accepted = dialog.choose_future(Some(parent)).await == "accept";
     accepted.then(|| full_name(entry.text().trim()))
+}
+
+/// Demande le nom affiché d'un signet. Vide, il reprend celui du dossier.
+pub async fn ask_bookmark_name(
+    parent: &impl IsA<gtk::Widget>,
+    bookmark: &Bookmark,
+) -> Option<String> {
+    let dialog = alert(
+        "Renommer le signet",
+        "Le dossier garde son nom.",
+        &[("cancel", "Annuler"), ("accept", "Renommer")],
+    );
+    dialog.set_response_appearance("accept", SUGGESTED);
+    dialog.set_default_response(Some("accept"));
+    let entry = gtk::Entry::builder()
+        .text(bookmark.name())
+        .placeholder_text(bookmark.folder_name())
+        .activates_default(true)
+        .build();
+    entry.update_property(&[gtk::accessible::Property::Label("Nom du signet")]);
+    dialog.set_extra_child(Some(&entry));
+    dialog.set_focus(Some(&entry));
+    let accepted = dialog.choose_future(Some(parent)).await == "accept";
+    accepted.then(|| entry.text().into())
 }
 
 /// Demande le nom d'un nouveau dossier, absent de `taken`.

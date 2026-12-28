@@ -52,6 +52,7 @@ pub fn apply(config: &Config) {
         }
         Theme::System => manager.set_color_scheme(adw::ColorScheme::Default),
     }
+    css.push_str(include_str!("drop.css"));
     if let Some(accent) = folder_accent(config) {
         icons::set_accent(accent);
     }

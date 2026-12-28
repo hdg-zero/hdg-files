@@ -9,14 +9,19 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, percent_encode};
 
 use crate::error::{Error, Result};
+use crate::probe::{Links, probe};
 use crate::{fsutil, names};
 
 const PATH_SET: &AsciiSet =
     &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+
+/// Attente maximale d'un volume. Au-delà, il est injoignable et sa corbeille est ignorée.
+const VOLUME_WAIT: Duration = Duration::from_secs(1);
 
 /// Systèmes de fichiers qui n'ont jamais de corbeille, ou dont la lecture peut bloquer.
 const SKIPPED_FS: [&str; 18] = [
@@ -244,11 +249,29 @@ fn home_device(home: &TrashDir) -> Option<u64> {
     Some(home.files_dir().metadata().ok()?.dev())
 }
 
-/// Tous les dossiers de corbeille existants : personnel puis volumes montés.
+/// `path` est-il déjà dans une corbeille ? L'y remettre ferait perdre son emplacement d'origine.
+pub fn contains(path: &Path) -> bool {
+    path.starts_with(TrashDir::home().files_dir())
+        || path.components().any(|part| {
+            let name = part.as_os_str().as_bytes();
+            name == b".Trash" || name.starts_with(b".Trash-")
+        })
+}
+
+/// Tous les dossiers de corbeille existants : personnel puis volumes montés qui répondent.
+///
+/// Peut attendre un volume : à appeler hors du thread de l'interface, comme [`list`] et
+/// [`is_empty`].
 pub fn dirs() -> Vec<TrashDir> {
     let mut dirs = vec![TrashDir::home()];
-    for mount in fsutil::mounts() {
-        if !SKIPPED_FS.contains(&mount.fs_type.as_str()) {
+    let mut mounts = fsutil::mounts();
+    mounts.retain(|mount| !SKIPPED_FS.contains(&mount.fs_type.as_str()));
+    // Interrogés ensemble : plusieurs volumes injoignables ne cumulent pas leurs attentes.
+    for mount in &mounts {
+        probe(&mount.path, Links::Follow, Duration::ZERO);
+    }
+    for mount in mounts {
+        if !probe(&mount.path, Links::Follow, VOLUME_WAIT).is_waiting() {
             dirs.extend(TrashDir::on_volume(&mount.path).into_iter().filter(|d| d.root.is_dir()));
         }
     }
@@ -365,6 +388,13 @@ mod tests {
             let item = trash.put(&path).unwrap();
             assert_eq!(restore(&item).unwrap(), path);
         }
+    }
+
+    #[test]
+    fn recognizes_trashed_items() {
+        assert!(contains(&TrashDir::home().files_dir().join("a.txt")));
+        assert!(contains(Path::new("/mnt/cle/.Trash-1000/files/a.txt")));
+        assert!(!contains(Path::new("/mnt/cle/Trash/a.txt")));
     }
 
     #[test]

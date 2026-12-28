@@ -1,19 +1,19 @@
-//! Souris, clavier et glisser-déposer dans les vues.
+//! Souris et clavier dans les vues, et départ d'un glissement. Son arrivée est dans `drops`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use hdg_files_core::ops::{Mode, native_path};
 
 use super::cells::set_class;
+use super::drops::{
+    Choice, Decision, drop_target, follow_drag, receive, receive_trash, trash_choice, watch_drag,
+};
 use super::{Page, zoom};
-use crate::host::HostRef;
 use crate::item::FileItem;
 use crate::location::Location;
-use crate::window::Window;
-use crate::{app, clipboard, jobs, menus};
+use crate::{app, clipboard, menus};
 
 /// Raccourcis actifs quand la vue a le focus, et non une zone de saisie.
 pub const VIEW_KEYS: [(&str, &str); 15] = [
@@ -271,6 +271,7 @@ impl Page {
             }
         ));
         source.connect_drag_begin(move |source, drag| {
+            watch_drag(source, drag);
             let Some(page) = weak.upgrade() else { return };
             let items = page.selected_items();
             let Some(first) = items.first() else { return };
@@ -320,63 +321,72 @@ impl Page {
 
     fn add_drop(self: &Rc<Self>, view: &gtk::Widget) {
         let target = drop_target();
+        let decision = Rc::new(Decision::default());
+        // Le dossier visé dans la vue, à la place de celui qu'elle affiche.
         let highlighted: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
-        let clear = {
+        let highlight = {
             let highlighted = Rc::clone(&highlighted);
-            move || {
-                if let Some(old) = highlighted.take() {
+            move |new: Option<gtk::Widget>| {
+                // Presque tous les mouvements restent sur la même cible : ne rien redessiner.
+                if *highlighted.borrow() == new {
+                    return;
+                }
+                if let Some(new) = &new {
+                    set_class(new, "drop-folder", true);
+                }
+                if let Some(old) = highlighted.replace(new) {
                     set_class(&old, "drop-folder", false);
                 }
             }
         };
         let weak = Rc::downgrade(self);
-        target.connect_motion(glib::clone!(
-            #[strong]
-            weak,
-            #[strong]
-            clear,
-            move |target, x, y| {
+        let choose = {
+            let (weak, decision, highlight) =
+                (weak.clone(), Rc::clone(&decision), highlight.clone());
+            move |target: &gtk::DropTarget, x: f64, y: f64| {
                 let (Some(page), Some(view)) = (weak.upgrade(), target.widget()) else {
-                    return gdk::DragAction::empty();
+                    return Choice::REFUSED;
                 };
-                clear();
                 let folder = page.item_under(&view, x, y).filter(|(item, _)| item.is_dir());
                 if let Some((item, holder)) = folder {
-                    let action = drop_action(target, &item.file());
-                    if !action.is_empty() {
-                        set_class(&holder, "drop-folder", true);
-                        highlighted.replace(Some(holder));
-                        return action;
+                    let choice = decision.choose(target, &item.file());
+                    if choice.is_accepted() || matches!(choice, Choice::Waiting) {
+                        highlight(choice.is_accepted().then_some(holder));
+                        return choice;
                     }
                 }
+                highlight(None);
                 match page.location() {
-                    Location::Folder(folder) => drop_action(target, &folder),
-                    Location::Trash => gdk::DragAction::MOVE,
-                    _ => gdk::DragAction::empty(),
+                    Location::Folder(folder) => decision.choose(target, &folder),
+                    Location::Trash => trash_choice(target),
+                    _ => Choice::REFUSED,
                 }
             }
-        ));
+        };
+        follow_drag(&target, choose);
         target.connect_leave(glib::clone!(
             #[strong]
-            clear,
-            move |_| clear()
+            decision,
+            #[strong]
+            highlight,
+            move |_| {
+                decision.reset();
+                highlight(None);
+            }
         ));
         target.connect_drop(move |target, value, x, y| {
-            clear();
+            highlight(None);
             let (Some(page), Some(view)) = (weak.upgrade(), target.widget()) else { return false };
             let Some(window) = page.host.manager() else { return false };
             let Ok(list) = value.get::<gdk::FileList>() else { return false };
-            let onto: Option<FileItem> =
-                page.item_under(&view, x, y).map(|(item, _)| item).filter(FileItem::is_dir);
-            match (onto, page.location()) {
-                (Some(folder), _) => receive(&window, target, list.files(), folder.file()),
-                (None, Location::Folder(folder)) => receive(&window, target, list.files(), folder),
-                (None, Location::Trash) => {
-                    jobs::trash(&window, list.files());
-                    true
-                }
-                _ => false,
-            }
+            let onto = page.item_under(&view, x, y).map(|(item, _)| item).filter(FileItem::is_dir);
+            let dest = match (onto, page.location()) {
+                (Some(folder), _) => folder.file(),
+                (None, Location::Folder(folder)) => folder,
+                (None, Location::Trash) => return receive_trash(&window, target, list.files()),
+                _ => return false,
+            };
+            receive(&window, target, decision.choose(target, &dest), list.files(), dest)
         });
         view.add_controller(target);
     }
@@ -450,98 +460,4 @@ pub fn popup(parent: &gtk::Widget, model: &gio::Menu, x: f64, y: f64) {
         glib::idle_add_local_once(move || menu.unparent());
     });
     menu.popup();
-}
-
-fn drop_target() -> gtk::DropTarget {
-    let target = gtk::DropTarget::new(
-        gdk::FileList::static_type(),
-        gdk::DragAction::COPY | gdk::DragAction::MOVE,
-    );
-    // La liste des fichiers est connue dès le survol : l'action affichée est la bonne.
-    target.set_preload(true);
-    target
-}
-
-/// Déplacer sur le même volume, copier ailleurs ; Ctrl force la copie et Maj le déplacement.
-fn drop_action(target: &gtk::DropTarget, dest: &gio::File) -> gdk::DragAction {
-    let Some(drop) = target.current_drop() else {
-        return gdk::DragAction::empty();
-    };
-    let offered = drop.actions();
-    let files = target.value_as::<gdk::FileList>().map(|l| l.files()).unwrap_or_default();
-    if files.iter().any(|f| f.equal(dest) || dest.has_prefix(f)) {
-        return gdk::DragAction::empty();
-    }
-    let keys = target.current_event_state();
-    let wanted = if keys.contains(gdk::ModifierType::CONTROL_MASK) {
-        gdk::DragAction::COPY
-    } else if keys.contains(gdk::ModifierType::SHIFT_MASK) {
-        gdk::DragAction::MOVE
-    } else {
-        // Déposer un élément dans son propre dossier n'a pas d'effet utile.
-        if !files.is_empty() && files.iter().all(|f| f.parent().is_some_and(|p| p.equal(dest))) {
-            return gdk::DragAction::empty();
-        }
-        if same_volume(files.first(), dest) { gdk::DragAction::MOVE } else { gdk::DragAction::COPY }
-    };
-    if offered.contains(wanted) { wanted } else { offered & gdk::DragAction::COPY }
-}
-
-fn same_volume(file: Option<&gio::File>, dest: &gio::File) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let device = |f: &gio::File| Some(native_path(f)?.symlink_metadata().ok()?.dev());
-    match file.map(device) {
-        Some(Some(device_id)) => device(dest) == Some(device_id),
-        _ => false,
-    }
-}
-
-fn receive(
-    window: &Rc<Window>,
-    target: &gtk::DropTarget,
-    files: Vec<gio::File>,
-    dest: gio::File,
-) -> bool {
-    let action = drop_action(target, &dest);
-    if action.is_empty() {
-        return false;
-    }
-    let mode = if action == gdk::DragAction::MOVE { Mode::Move } else { Mode::Copy };
-    jobs::transfer(window, files, dest, mode);
-    true
-}
-
-/// Accepte des fichiers sur un bouton ou une ligne qui représente `folder`. Sans effet dans le
-/// sélecteur, qui ne déplace rien.
-pub fn accept_drops(widget: &impl IsA<gtk::Widget>, folder: gio::File, host: HostRef) {
-    if host.manager().is_none() {
-        return;
-    }
-    let target = drop_target();
-    target.connect_motion(glib::clone!(
-        #[strong]
-        folder,
-        move |target, _, _| {
-            let action = drop_action(target, &folder);
-            if let Some(widget) = target.widget() {
-                set_class(&widget, "drop-folder", !action.is_empty());
-            }
-            action
-        }
-    ));
-    target.connect_leave(|target| {
-        if let Some(widget) = target.widget() {
-            set_class(&widget, "drop-folder", false);
-        }
-    });
-    target.connect_drop(move |target, value, _, _| {
-        if let Some(widget) = target.widget() {
-            set_class(&widget, "drop-folder", false);
-        }
-        match (host.manager(), value.get::<gdk::FileList>()) {
-            (Some(window), Ok(list)) => receive(&window, target, list.files(), folder.clone()),
-            _ => false,
-        }
-    });
-    widget.add_controller(target);
 }

@@ -2,6 +2,7 @@
 
 mod actions;
 mod app;
+mod bookmark_row;
 mod clipboard;
 mod dbus;
 mod default_app;

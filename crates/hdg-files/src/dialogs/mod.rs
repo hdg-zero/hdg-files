@@ -17,7 +17,7 @@ use crate::location::Location;
 use crate::window::Window;
 use crate::{jobs, launch};
 
-pub use names::{ask_folder_name, compress, new_document, new_folder, rename};
+pub use names::{ask_bookmark_name, ask_folder_name, compress, new_document, new_folder, rename};
 pub use settings::{about, preferences, shortcuts};
 
 const DESTRUCTIVE: adw::ResponseAppearance = adw::ResponseAppearance::Destructive;

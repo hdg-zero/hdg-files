@@ -317,7 +317,7 @@ impl Page {
     }
 }
 
-pub(super) fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+pub fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     if on {
         widget.add_css_class(class);
     } else {

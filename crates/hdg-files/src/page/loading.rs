@@ -1,11 +1,14 @@
 //! Remplissage du modèle : lecture du dossier, recherche et surveillance des changements.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use hdg_files_core::ops::native_path;
+use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 use hdg_files_core::search::{self, Query};
 use hdg_files_core::{Entry, Error, listing, trash};
 
@@ -122,8 +125,12 @@ impl Page {
                 if let Some(page) = weak.upgrade()
                     && page.loading.get()
                     && !cancel.is_cancelled()
-                    && page.store.n_items() == 0
+                    && (page.store.n_items() == 0 || page.watch_pending.get())
                 {
+                    // Sans réponse du volume, l'attente peut durer : les fichiers du dossier
+                    // précédent ne doivent pas passer pour ceux de celui-ci.
+                    page.by_uri.borrow_mut().clear();
+                    page.store.remove_all();
                     page.stack.set_visible_child_name("loading");
                 }
             }
@@ -138,6 +145,10 @@ impl Page {
                     return;
                 }
                 if std::mem::take(&mut first) {
+                    // Le dossier vient de répondre : on peut le surveiller sans attendre.
+                    if page.watch_pending.get() {
+                        page.watch();
+                    }
                     page.by_uri.borrow_mut().clear();
                     page.store.remove_all();
                 }
@@ -235,8 +246,16 @@ impl Page {
 
     fn watch(self: &Rc<Self>) {
         self.monitors.borrow_mut().clear();
+        self.watch_pending.set(false);
         match self.location() {
             Location::Folder(folder) => {
+                // Poser la surveillance interroge le volume. S'il ne répond pas, la lecture en
+                // cours dira quand il est là.
+                let silent = |path| probe(path, Links::Follow, UI_WAIT).is_waiting();
+                if native_path(&folder).as_deref().is_some_and(silent) {
+                    self.watch_pending.set(true);
+                    return;
+                }
                 let flags = gio::FileMonitorFlags::WATCH_MOVES;
                 let Ok(monitor) = folder.monitor_directory(flags, gio::Cancellable::NONE) else {
                     return;
@@ -305,7 +324,7 @@ impl Page {
         }
         // Le dossier affiché a lui-même été déplacé, renommé ou supprimé.
         if changed.iter().any(|f| folder.equal(f) || folder.has_prefix(f))
-            && !hdg_files_core::ops::native_path(&folder).is_none_or(|p| p.is_dir())
+            && native_path(&folder).is_some_and(|p| is_gone(&p))
         {
             self.leave(&folder);
         }
@@ -409,6 +428,15 @@ impl Page {
             page.update_pill();
             page.apply_pending_select();
         });
+    }
+}
+
+/// Sans réponse du volume, le dossier est supposé présent.
+fn is_gone(path: &Path) -> bool {
+    match probe(path, Links::Follow, UI_WAIT) {
+        Probe::Found(metadata) => !metadata.is_dir(),
+        Probe::Missing => true,
+        Probe::Waiting => false,
     }
 }
 

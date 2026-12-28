@@ -5,6 +5,7 @@ La [documentation interactive](https://hdg-zero.github.io/hdg-files/) présente 
 - [Choix techniques](#choix-techniques)
 - [Composants](#composants)
 - [Afficher un dossier](#afficher-un-dossier)
+- [Glisser-déposer et barre latérale](#glisser-déposer-et-barre-latérale)
 - [Copier et déplacer](#copier-et-déplacer)
 - [Annuler et rétablir](#annuler-et-rétablir)
 - [Corbeille](#corbeille)
@@ -33,7 +34,7 @@ flowchart TB
     subgraph ui["hdg-files (thread principal GTK)"]
         app["app.rs<br>état partagé, préférences, piles d'annulation"]
         window["window.rs<br>onglets, barre de chemin, barre latérale"]
-        page["page/<br>modèle, vues, entrées, chargement"]
+        page["page/<br>modèle, vues, entrées, dépôts, chargement"]
         jobs["jobs.rs<br>file des opérations, conflits, messages"]
         thumbs["thumbs.rs<br>file des vignettes visibles"]
         dbus["dbus.rs<br>FileManager1"]
@@ -47,6 +48,7 @@ flowchart TB
         archive["archive.rs"]
         thumbnail["thumbnail.rs"]
         chooser["chooser/, portals_conf.rs<br>demandes du portail, activation"]
+        probe["probe.rs<br>métadonnées, attente bornée"]
         fsutil["fsutil.rs<br>reflink, renommage atomique"]
     end
     dbus --> app --> window --> page
@@ -56,10 +58,13 @@ flowchart TB
     thumbs --> thumbnail
     jobs --> ops & archive
     ops --> trash & fsutil
-    trash --> fsutil
+    trash --> fsutil & probe
+    page --> probe
 ```
 
 **Une règle** : le thread de l'interface ne touche jamais au disque pour lire un dossier, chercher ou copier. Le moteur ne connaît pas GTK ; il signale sa progression et pose ses questions par le trait `Observer`, ce qui permet de le tester sans écran.
+
+Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour choisir entre déplacer et copier au survol d'un dossier, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué.
 
 ## Afficher un dossier
 
@@ -84,6 +89,22 @@ sequenceDiagram
 - Le tri compare des clés calculées une fois : sans casse ni accents, et `Facture 2` avant `Facture 10`.
 - `inotify` signale les changements, regroupés sur 120 ms. Au-delà de 400 changements, le dossier est relu.
 - Changer de dossier annule la lecture en cours.
+
+## Glisser-déposer et barre latérale
+
+Toutes les cibles (vue, barre de chemin, barre latérale) partagent `page/drops.rs`. Une cible est surlignée si, et seulement si, elle accepterait le dépôt.
+
+| Situation | Réponse |
+| :--- | :--- |
+| Même volume, autre volume | Déplacer, copier. Ctrl force la copie, Maj le déplacement. |
+| Volume sans réponse | Refus, puis nouvelle demande toutes les 50 ms : la cible s'active sans que la souris bouge. |
+| Dossier disparu, dossier où se trouvent déjà les fichiers, élément déposé dans lui-même ou déjà à la corbeille | Refus |
+
+- Le choix est gardé tant que la souris reste sur la même cible avec les mêmes touches : la liste des fichiers glissés n'est pas relue à chaque mouvement.
+- `Drop::actions` n'est lu qu'au dépôt. Pendant le survol, sous Wayland, il contient l'action retenue pour la cible précédente, et non celles que l'origine propose.
+- GTK fige l'état `:hover` pendant un glissement. La classe `dragging` de la fenêtre l'efface, et `drop.css`, chargé en dernier, l'emporte sur les thèmes.
+
+La barre latérale est recalculée à chaque montage, signet modifié ou opération terminée. Elle compare alors les lignes voulues aux lignes affichées et ne remplace que la partie qui diffère : une ligne survolée ou visée par un dépôt garde son état. Les dossiers des signets sont vérifiés en une seule tâche, sans interroger les partages, ce qui lancerait leur montage.
 
 ## Copier et déplacer
 

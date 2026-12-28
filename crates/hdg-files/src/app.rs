@@ -10,6 +10,7 @@ use gtk::{gio, glib};
 use hdg_files_core::bookmarks::{self, Bookmark};
 use hdg_files_core::config::Config;
 use hdg_files_core::ops::Step;
+use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 
 use crate::jobs::Job;
 use crate::location::Location;
@@ -29,6 +30,8 @@ pub enum Event {
     Config,
     /// Signets, favoris, volumes ou corbeille modifiés.
     Places,
+    /// La corbeille s'est vidée ou remplie : seule son icône change.
+    TrashIcon,
     /// Éléments coupés dans le presse-papiers.
     Clipboard,
     /// Pile d'annulation modifiée.
@@ -45,6 +48,14 @@ pub struct Undoable {
     /// Complète « Annuler : … ».
     pub label: String,
     pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Idle,
+    Running,
+    /// Un changement est survenu pendant la lecture en cours : il faudra relire.
+    Again,
 }
 
 pub struct State {
@@ -67,6 +78,9 @@ pub struct State {
     pub pickers: RefCell<Vec<Rc<Picker>>>,
     pub thumbs: thumbs::Loader,
     pub volumes: gio::VolumeMonitor,
+    /// Dernier état connu, voir [`State::check_trash`].
+    pub trash_full: Cell<bool>,
+    trash_check: Cell<Check>,
     save_pending: Cell<bool>,
     /// Écrit les préférences : chaque processus a son fichier.
     persist: fn(&Config) -> std::io::Result<()>,
@@ -219,6 +233,31 @@ impl State {
         }
     }
 
+    /// Relit en arrière-plan si la corbeille est vide : celle d'un volume lent ou injoignable ne
+    /// doit pas retarder l'interface.
+    pub fn check_trash(self: &Rc<Self>) {
+        if self.trash_check.get() != Check::Idle {
+            self.trash_check.set(Check::Again);
+            return;
+        }
+        let state = Rc::clone(self);
+        glib::spawn_future_local(async move {
+            loop {
+                state.trash_check.set(Check::Running);
+                let empty = gio::spawn_blocking(hdg_files_core::trash::is_empty).await;
+                if state.trash_check.get() == Check::Running {
+                    state.trash_check.set(Check::Idle);
+                    if let Ok(empty) = empty
+                        && state.trash_full.replace(!empty) == empty
+                    {
+                        emit(&Event::TrashIcon);
+                    }
+                    break;
+                }
+            }
+        });
+    }
+
     pub fn active_window(&self) -> Option<Rc<Window>> {
         let active = self.app.as_ref()?.active_window()?;
         self.windows
@@ -329,6 +368,8 @@ pub fn install_state(
         pickers: RefCell::default(),
         thumbs: thumbs::Loader::new(),
         volumes: gio::VolumeMonitor::get(),
+        trash_full: Cell::new(false),
+        trash_check: Cell::new(Check::Idle),
         save_pending: Cell::new(false),
         persist,
         monitors: RefCell::default(),
@@ -384,13 +425,23 @@ pub fn open_locations(locations: &[Location], new_window: bool) {
     for location in locations {
         // Un fichier ordinaire en argument : on montre où il se trouve.
         match location.path() {
-            Some(path) if path.symlink_metadata().is_ok() && !path.is_dir() => {
+            Some(path) if is_other_than_folder(&path) => {
                 show_items(&[gio::File::for_path(path)]);
             }
             _ => {
                 Window::open(location.clone(), &[]);
             }
         }
+    }
+}
+
+/// Un volume qui ne répond pas est ouvert comme un dossier : la page attendra sans tout figer.
+fn is_other_than_folder(path: &std::path::Path) -> bool {
+    match probe(path, Links::Follow, UI_WAIT) {
+        Probe::Found(metadata) => !metadata.is_dir(),
+        // Un lien cassé existe : on montre où il se trouve.
+        Probe::Missing => matches!(probe(path, Links::Keep, UI_WAIT), Probe::Found(_)),
+        Probe::Waiting => false,
     }
 }
 

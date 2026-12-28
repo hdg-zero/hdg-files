@@ -2,6 +2,7 @@
 
 mod cells;
 mod columns;
+mod drops;
 mod input;
 mod loading;
 
@@ -21,8 +22,10 @@ use crate::host::{Host, HostRef};
 use crate::item::FileItem;
 use crate::location::Location;
 
+pub use cells::set_class;
 pub use columns::kind_name;
-pub use input::{VIEW_KEYS, accept_drops, popup};
+pub use drops::{Choice, accept_drops, accept_trash, follow_drag, watch_drag};
+pub use input::{VIEW_KEYS, popup};
 
 const GRID_SIZES: [i32; 5] = [48, 64, 96, 144, 224];
 const LIST_SIZES: [i32; 5] = [16, 24, 32, 48, 64];
@@ -78,6 +81,8 @@ pub struct Page {
     /// Éléments à sélectionner dès qu'ils apparaissent.
     pending_select: RefCell<Vec<String>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
+    /// Le dossier ne répondait pas encore quand il fallait le surveiller.
+    watch_pending: Cell<bool>,
     changed: RefCell<HashSet<String>>,
     flush_scheduled: Cell<bool>,
     cells: RefCell<Vec<cells::Bound>>,
@@ -189,6 +194,7 @@ impl Page {
             keep_top: Cell::new(false),
             pending_select: RefCell::default(),
             monitors: RefCell::default(),
+            watch_pending: Cell::new(false),
             changed: RefCell::default(),
             flush_scheduled: Cell::new(false),
             cells: RefCell::default(),
@@ -547,7 +553,7 @@ impl Page {
                 }
             }
             Event::Files { changed, select } => self.files_changed(changed, select),
-            Event::Undo | Event::Jobs => {}
+            Event::Undo | Event::Jobs | Event::TrashIcon => {}
         }
     }
 

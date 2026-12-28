@@ -168,7 +168,7 @@ const COMMANDS = [
   ["Entrée", "Ouvrir"],
   ["Ctrl+Entrée", "Ouvrir dans un nouvel onglet"],
   ["Espace", "Aperçu ; les flèches passent au fichier suivant"],
-  ["F2", "Renommer, par lot si plusieurs éléments"],
+  ["F2", "Renommer, par lot si plusieurs éléments ; ou le signet qui a le focus"],
   ["Ctrl+C / Ctrl+X / Ctrl+V", "Copier, couper, coller"],
   ["Ctrl+Z / Ctrl+Maj+Z", "Annuler, rétablir"],
   ["Ctrl+M", "Créer un lien"],
