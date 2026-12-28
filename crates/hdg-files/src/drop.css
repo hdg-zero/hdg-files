@@ -5,3 +5,7 @@
 .files-grid > child.drop-folder:hover, .files-grid > child.drop-folder:selected:hover,
 .files-list > listview > row.drop-folder:hover, .files-list > listview > row.drop-folder:selected:hover {
   background: alpha(@accent_bg_color, .30); outline: 2px solid @accent_color; outline-offset: -2px; }
+
+/* Place d'un signet que l'on glisse. */
+.sidebar-list row.drop-before { box-shadow: inset 0 2px @accent_color; border-radius: 0; }
+.sidebar-list row.drop-after { box-shadow: inset 0 -2px @accent_color; border-radius: 0; }

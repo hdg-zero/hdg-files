@@ -63,7 +63,7 @@ flowchart TB
 
 **Une règle** : le thread de l'interface ne touche jamais au disque pour lire un dossier, chercher ou copier. Le moteur ne connaît pas GTK ; il signale sa progression et pose ses questions par le trait `Observer`, ce qui permet de le tester sans écran.
 
-Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour choisir entre déplacer et copier au survol d'un dossier, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué. Un volume sans réponse refuse le dépôt ; l'interface le redemande toutes les 100 ms et l'accepte dès qu'il répond.
+Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour choisir entre déplacer et copier au survol d'un dossier, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué. Un volume sans réponse refuse le dépôt ; l'interface le redemande toutes les 50 ms et l'accepte dès qu'il répond.
 
 ## Afficher un dossier
 

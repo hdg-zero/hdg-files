@@ -5,19 +5,30 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
+use hdg_files_core::bookmarks::{self, Bookmark};
+use hdg_files_core::fsutil;
+use hdg_files_core::ops::native_path;
 use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 
 use crate::app;
 use crate::host::{Host, HostRef};
 use crate::location::{Location, USER_DIRS, folder_icon};
-use crate::page::{self, accept_drops};
-use crate::{jobs, launch};
+use crate::page::{self, Choice, accept_drops};
+use crate::window::Window;
+use crate::{dialogs, jobs, launch};
+
+/// Signet glissé dans la liste, désigné par son adresse. Un type à part : ni les dossiers ni les
+/// autres applications ne le prennent pour un fichier à déplacer.
+#[derive(Clone, glib::Boxed)]
+#[boxed_type(name = "HdgDraggedBookmark")]
+struct Dragged(String);
 
 /// Ce qu'ouvre une ligne.
 #[derive(Clone)]
 enum Target {
     Place(Location),
-    Bookmark(gio::File),
+    /// Le dossier, et l'adresse telle qu'écrite dans le fichier des signets.
+    Bookmark(gio::File, String),
     Mount(gio::Mount),
     Volume(gio::Volume),
 }
@@ -141,7 +152,12 @@ impl Sidebar {
         }
         for bookmark in bookmarks {
             let file = gio::File::for_uri(&bookmark.uri);
-            self.add(&bookmark.name(), folder_icon(&file), Target::Bookmark(file), None);
+            self.add(
+                &bookmark.name(),
+                folder_icon(&file),
+                Target::Bookmark(file, bookmark.uri),
+                None,
+            );
         }
 
         self.section("Appareils");
@@ -209,7 +225,7 @@ impl Sidebar {
         row.update_property(&[gtk::accessible::Property::Label(title)]);
         match &target {
             Target::Place(Location::Trash) => self.accept_trash(&row),
-            Target::Place(Location::Folder(file)) | Target::Bookmark(file) => {
+            Target::Place(Location::Folder(file)) | Target::Bookmark(file, _) => {
                 row.set_tooltip_text(Some(&Location::Folder(file.clone()).text()));
                 accept_drops(&row, file.clone(), self.host.clone());
             }
@@ -218,6 +234,11 @@ impl Sidebar {
         }
         if self.host.manager().is_some() {
             self.add_clicks(&row, &target);
+            if let Target::Bookmark(file, uri) = &target {
+                add_reorder(&row, uri);
+                self.add_rename_key(&row, uri);
+                mark_missing(&row, file);
+            }
         }
         self.list.append(&row);
         self.rows.borrow_mut().push((row, target));
@@ -296,7 +317,7 @@ impl Sidebar {
         };
         match target {
             Target::Place(location) => go(host, location.clone()),
-            Target::Bookmark(file) => go(host, Location::for_file(file.clone())),
+            Target::Bookmark(file, _) => go(host, Location::for_file(file.clone())),
             Target::Mount(mount) => go(host, Location::Folder(mount.default_location())),
             Target::Volume(volume) => {
                 let volume = volume.clone();
@@ -335,6 +356,29 @@ impl Sidebar {
         row.add_controller(click);
     }
 
+    /// F2 renomme le signet qui a le clavier.
+    fn add_rename_key(self: &Rc<Self>, row: &gtk::ListBoxRow, uri: &str) {
+        let (weak, uri) = (Rc::downgrade(self), uri.to_owned());
+        let action = gtk::CallbackAction::new(move |_, _| {
+            if let Some(window) = weak.upgrade().and_then(|sidebar| sidebar.host.manager()) {
+                rename_bookmark(&window, uri.clone());
+            }
+            glib::Propagation::Stop
+        });
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("F2"),
+            Some(action),
+        ));
+        row.add_controller(keys);
+    }
+
+    fn rename(&self, target: &Target) {
+        if let (Target::Bookmark(_, uri), Some(window)) = (target, self.host.manager()) {
+            rename_bookmark(&window, uri.clone());
+        }
+    }
+
     /// Menu contextuel d'une ligne, avec ses propres actions.
     fn menu(self: &Rc<Self>, row: &gtk::Widget, target: &Target, x: f64, y: f64) {
         let group = gio::SimpleActionGroup::new();
@@ -356,7 +400,8 @@ impl Sidebar {
         add("Ouvrir", "open", on(|s, t| s.open(t, false)));
         add("Ouvrir dans un nouvel onglet", "open-tab", on(|s, t| s.open(t, true)));
         match target {
-            Target::Bookmark(_) => {
+            Target::Bookmark(..) => {
+                add("Renommer…", "rename", on(|s, t| s.rename(t)));
                 add("Monter", "up", on(|_, t| move_bookmark(t, -1)));
                 add("Descendre", "down", on(|_, t| move_bookmark(t, 1)));
                 add("Retirer des signets", "remove", on(|_, t| remove_bookmark(t)));
@@ -395,7 +440,7 @@ impl Sidebar {
         let rows = self.rows.borrow();
         let row = rows.iter().find(|(_, target)| match target {
             Target::Place(place) => place == location,
-            Target::Bookmark(file) => location.folder().is_some_and(|f| f.equal(file)),
+            Target::Bookmark(file, _) => location.folder().is_some_and(|f| f.equal(file)),
             Target::Mount(mount) => location.folder().is_some_and(|f| f.equal(&mount.root())),
             Target::Volume(_) => false,
         });
@@ -485,11 +530,98 @@ fn symbolic(icon: &gio::Icon, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+fn rename_bookmark(window: &Rc<Window>, uri: String) {
+    let find = move |list: &[Bookmark]| list.iter().position(|b| b.uri == uri);
+    let mut list = app::state().bookmarks.borrow().clone();
+    let Some(bookmark) = find(&list).map(|i| list.swap_remove(i)) else { return };
+    let window = Rc::clone(window);
+    glib::spawn_future_local(async move {
+        let Some(name) = dialogs::ask_bookmark_name(&window.widget, &bookmark).await else {
+            return;
+        };
+        // La liste a pu changer pendant la saisie.
+        let state = app::state();
+        let mut list = state.bookmarks.borrow().clone();
+        if let Some(index) = find(&list) {
+            list[index].rename(&name);
+            state.set_bookmarks(list);
+        }
+    });
+}
+
+/// Glisser un signet entre deux autres change son rang.
+fn add_reorder(row: &gtk::ListBoxRow, uri: &str) {
+    let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    let dragged = Dragged(uri.to_owned());
+    source.connect_prepare(move |source, _, _| {
+        // L'icône seule : la ligne entière cacherait le trait qui montre la place.
+        let icon = source.widget().and_then(|row| row.first_child()?.first_child());
+        source.set_icon(Some(&gtk::WidgetPaintable::new(icon.as_ref()).current_image()), -10, -10);
+        Some(gdk::ContentProvider::for_value(&dragged.to_value()))
+    });
+    row.add_controller(source);
+
+    let mark = |target: &gtk::DropTarget, after: Option<bool>| {
+        if let Some(row) = target.widget() {
+            page::set_class(&row, "drop-before", after == Some(false));
+            page::set_class(&row, "drop-after", after == Some(true));
+        }
+    };
+    let is_after = |target: &gtk::DropTarget, y: f64| {
+        target.widget().is_some_and(|r| y * 2.0 > r.height().into())
+    };
+    let target = gtk::DropTarget::new(Dragged::static_type(), gdk::DragAction::MOVE);
+    target.set_preload(true);
+    let anchor = uri.to_owned();
+    page::follow_drag(&target, move |target, _, y| match target.value_as::<Dragged>() {
+        None => Choice::Waiting,
+        Some(dragged) if dragged.0 == anchor => Choice::Action(gdk::DragAction::empty()),
+        Some(_) => {
+            mark(target, Some(is_after(target, y)));
+            Choice::Action(gdk::DragAction::MOVE)
+        }
+    });
+    target.connect_leave(move |target| mark(target, None));
+    let anchor = uri.to_owned();
+    target.connect_drop(move |target, value, _, y| {
+        mark(target, None);
+        let Ok(dragged) = value.get::<Dragged>() else { return false };
+        let state = app::state();
+        let mut list = state.bookmarks.borrow().clone();
+        let changed = bookmarks::reorder(&mut list, &dragged.0, &anchor, is_after(target, y));
+        if changed {
+            state.set_bookmarks(list);
+        }
+        changed
+    });
+    row.add_controller(target);
+}
+
+/// Estompe un signet dont le dossier n'existe plus. Un partage n'est pas interrogé : chaque
+/// ouverture de fenêtre tenterait de le monter.
+fn mark_missing(row: &gtk::ListBoxRow, file: &gio::File) {
+    let Some(path) = native_path(file) else { return };
+    let row = row.downgrade();
+    glib::spawn_future_local(async move {
+        let text = path.to_string_lossy().into_owned();
+        let missing = gio::spawn_blocking(move || {
+            fsutil::is_on_local_disk(&path)
+                && matches!(probe(&path, Links::Follow, UI_WAIT), Probe::Missing)
+        });
+        if let (Ok(true), Some(row)) = (missing.await, row.upgrade()) {
+            row.add_css_class("missing");
+            row.set_tooltip_text(Some(&format!(
+                "{text}\nDossier introuvable : déplacé, renommé ou supprimé"
+            )));
+        }
+    });
+}
+
 fn move_bookmark(target: &Target, offset: isize) {
-    let Target::Bookmark(file) = target else { return };
+    let Target::Bookmark(_, uri) = target else { return };
     let state = app::state();
     let mut list = state.bookmarks.borrow().clone();
-    let Some(index) = list.iter().position(|b| b.uri == file.uri()) else { return };
+    let Some(index) = list.iter().position(|b| b.uri == *uri) else { return };
     if let Some(other) = index.checked_add_signed(offset).filter(|i| *i < list.len()) {
         list.swap(index, other);
         state.set_bookmarks(list);
@@ -497,9 +629,9 @@ fn move_bookmark(target: &Target, offset: isize) {
 }
 
 fn remove_bookmark(target: &Target) {
-    let Target::Bookmark(file) = target else { return };
+    let Target::Bookmark(_, uri) = target else { return };
     let state = app::state();
     let mut list = state.bookmarks.borrow().clone();
-    list.retain(|b| b.uri != file.uri());
+    list.retain(|b| b.uri != *uri);
     state.set_bookmarks(list);
 }

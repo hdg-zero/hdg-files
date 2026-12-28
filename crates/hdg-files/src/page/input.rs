@@ -17,8 +17,8 @@ use crate::location::Location;
 use crate::window::Window;
 use crate::{app, clipboard, jobs, menus};
 
-/// Intervalle entre deux demandes à un volume survolé qui n'a pas encore répondu.
-const POLL_DELAY: Duration = Duration::from_millis(100);
+/// Intervalle entre deux demandes tant qu'une cible survolée n'a pas de réponse.
+const POLL_DELAY: Duration = Duration::from_millis(50);
 
 /// Raccourcis actifs quand la vue a le focus, et non une zone de saisie.
 pub const VIEW_KEYS: [(&str, &str); 15] = [
@@ -475,49 +475,65 @@ fn drop_target() -> gtk::DropTarget {
 
 /// Réponse à un survol.
 #[derive(Clone, Copy)]
-enum Choice {
+pub enum Choice {
     /// Vide : dépôt refusé.
     Action(gdk::DragAction),
-    /// Le volume n'a pas encore répondu : refusé pour l'instant.
+    /// Contenu glissé pas encore lu, ou volume qui n'a pas répondu : refusé pour l'instant.
     Waiting,
 }
 
-/// Interroge `choose` à chaque mouvement. Tant que le volume survolé n'a pas répondu, redemande
-/// sans attendre que la souris bouge : un partage qui se monte devient utilisable sur place.
-fn follow_drag(
+/// Interroge `choose` à l'entrée sur la cible, puis à chaque mouvement. Tant que la réponse
+/// manque, redemande sans attendre que la souris bouge : un partage qui se monte devient
+/// utilisable sur place.
+pub fn follow_drag(
     target: &gtk::DropTarget,
     choose: impl Fn(&gtk::DropTarget, f64, f64) -> Choice + 'static,
 ) {
-    let choose = Rc::new(choose);
-    let point = Rc::new(Cell::new((0.0, 0.0)));
-    let polling = Rc::new(Cell::new(false));
-    target.connect_motion(move |target, x, y| {
-        point.set((x, y));
-        if let Choice::Action(action) = choose(target, x, y) {
+    let point = Cell::new((0.0, 0.0));
+    let polling = Cell::new(false);
+    let follow = Rc::new(Follow { choose, point, polling });
+    // Un geste rapide peut s'arrêter sur la cible sans autre mouvement que l'entrée.
+    target.connect_enter({
+        let follow = Rc::clone(&follow);
+        move |target, x, y| follow.ask(target, x, y)
+    });
+    target.connect_motion(move |target, x, y| follow.ask(target, x, y));
+}
+
+struct Follow<F> {
+    choose: F,
+    point: Cell<(f64, f64)>,
+    polling: Cell<bool>,
+}
+
+impl<F: Fn(&gtk::DropTarget, f64, f64) -> Choice + 'static> Follow<F> {
+    fn ask(self: &Rc<Self>, target: &gtk::DropTarget, x: f64, y: f64) -> gdk::DragAction {
+        self.point.set((x, y));
+        if let Choice::Action(action) = (self.choose)(target, x, y) {
             return action;
         }
-        if !polling.replace(true) {
-            let target = target.downgrade();
-            let (choose, point) = (Rc::clone(&choose), Rc::clone(&point));
-            let polling = Rc::clone(&polling);
-            glib::timeout_add_local(POLL_DELAY, move || {
-                let target = target.upgrade();
-                if let Some((target, drop)) =
-                    target.and_then(|t| Some((t.clone(), t.current_drop()?)))
-                {
-                    let (x, y) = point.get();
-                    let Choice::Action(action) = choose(&target, x, y) else {
-                        return glib::ControlFlow::Continue;
-                    };
-                    let accepted = if action.is_empty() { action } else { target.actions() };
-                    drop.status(accepted, action);
-                }
-                polling.set(false);
-                glib::ControlFlow::Break
-            });
+        if !self.polling.replace(true) {
+            let (follow, target) = (Rc::clone(self), target.downgrade());
+            glib::timeout_add_local(POLL_DELAY, move || follow.ask_again(target.upgrade()));
         }
         gdk::DragAction::empty()
-    });
+    }
+
+    fn ask_again(&self, target: Option<gtk::DropTarget>) -> glib::ControlFlow {
+        // Plus de dépôt en cours : la souris est partie ou a lâché.
+        if let Some(target) = target
+            && let Some(drop) = target.current_drop()
+        {
+            let (x, y) = self.point.get();
+            let Choice::Action(action) = (self.choose)(&target, x, y) else {
+                return glib::ControlFlow::Continue;
+            };
+            let accepted = if action.is_empty() { action } else { target.actions() };
+            drop.status(accepted, action);
+        }
+        self.polling.set(false);
+        glib::ControlFlow::Break
+    }
 }
 
 /// Déplacer sur le même volume, copier ailleurs ; Ctrl force la copie et Maj le déplacement.
@@ -527,14 +543,20 @@ fn drop_action(target: &gtk::DropTarget, dest: &gio::File) -> Choice {
         return refused;
     };
     let offered = drop.actions();
-    let files = target.value_as::<gdk::FileList>().map(|l| l.files()).unwrap_or_default();
+    let Some(files) = target.value_as::<gdk::FileList>().map(|l| l.files()) else {
+        return Choice::Waiting;
+    };
     if files.iter().any(|f| f.equal(dest) || dest.has_prefix(f)) {
         return refused;
     }
     // Un volume qui ne répond pas ne peut rien recevoir, et l'interroger figerait la fenêtre.
-    let volume = volume_of(dest);
-    if volume == Volume::Unreachable {
-        return Choice::Waiting;
+    // Un lien compte pour le dossier qu'il vise.
+    let volume = volume_of(dest, Links::Follow);
+    match volume {
+        Volume::Unreachable => return Choice::Waiting,
+        // Signet dont le dossier a été déplacé ou supprimé : le dépôt échouerait.
+        Volume::Missing => return refused,
+        Volume::Device(_) | Volume::Remote => {}
     }
     let keys = target.current_event_state();
     let wanted = if keys.contains(gdk::ModifierType::CONTROL_MASK) {
@@ -546,7 +568,7 @@ fn drop_action(target: &gtk::DropTarget, dest: &gio::File) -> Choice {
         if !files.is_empty() && files.iter().all(|f| f.parent().is_some_and(|p| p.equal(dest))) {
             return refused;
         }
-        match files.first().map(volume_of) {
+        match files.first().map(|f| volume_of(f, Links::Keep)) {
             Some(Volume::Device(device)) if volume == Volume::Device(device) => {
                 gdk::DragAction::MOVE
             }
@@ -559,19 +581,21 @@ fn drop_action(target: &gtk::DropTarget, dest: &gio::File) -> Choice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Volume {
     Device(u64),
-    /// Emplacement distant ou fichier absent.
-    Unknown,
+    /// Emplacement distant, sans numéro de volume.
+    Remote,
+    Missing,
     /// Pas de réponse à temps : partage hors de portée, disque qui démarre.
     Unreachable,
 }
 
 /// Appelé à chaque mouvement de la souris pendant un glissement : ne bloque jamais longtemps.
-fn volume_of(file: &gio::File) -> Volume {
+fn volume_of(file: &gio::File, links: Links) -> Volume {
     use std::os::unix::fs::MetadataExt;
-    match native_path(file).map(|path| probe_recent(&path, Links::Keep, UI_WAIT)) {
+    match native_path(file).map(|path| probe_recent(&path, links, UI_WAIT)) {
         Some(Probe::Found(metadata)) => Volume::Device(metadata.dev()),
         Some(Probe::Waiting) => Volume::Unreachable,
-        Some(Probe::Missing) | None => Volume::Unknown,
+        Some(Probe::Missing) => Volume::Missing,
+        None => Volume::Remote,
     }
 }
 

@@ -21,8 +21,9 @@ use crate::host::{Host, HostRef};
 use crate::item::FileItem;
 use crate::location::Location;
 
+pub use cells::set_class;
 pub use columns::kind_name;
-pub use input::{VIEW_KEYS, accept_drops, popup};
+pub use input::{Choice, VIEW_KEYS, accept_drops, follow_drag, popup};
 
 const GRID_SIZES: [i32; 5] = [48, 64, 96, 144, 224];
 const LIST_SIZES: [i32; 5] = [16, 24, 32, 48, 64];

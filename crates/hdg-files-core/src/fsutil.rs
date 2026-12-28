@@ -335,6 +335,24 @@ pub fn free_space(path: &Path) -> Option<u64> {
     Some(stat.f_bavail * stat.f_frsize)
 }
 
+/// `path` est-il sur un volume que l'on peut interroger sans réveiller un réseau ? Un automontage
+/// en attente, un partage ou un système FUSE répond non. Ne touche pas au volume.
+pub fn is_on_local_disk(path: &Path) -> bool {
+    on_local_disk(&mounts(), path)
+}
+
+fn on_local_disk(mounts: &[Mount], path: &Path) -> bool {
+    // À chemin égal, le dernier montage recouvre les autres.
+    let mount = mounts
+        .iter()
+        .filter(|m| path.starts_with(&m.path))
+        .max_by_key(|m| m.path.as_os_str().len());
+    mount.is_some_and(|m| {
+        !matches!(m.fs_type.as_str(), "autofs" | "cifs" | "smb3" | "nfs" | "nfs4" | "ceph" | "9p")
+            && !m.fs_type.starts_with("fuse")
+    })
+}
+
 /// Point de montage contenant `path`, d'après `/proc/self/mountinfo`.
 pub fn mount_point(path: &Path) -> Option<PathBuf> {
     mounts()
@@ -392,6 +410,24 @@ fn unescape_octal(field: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn network_volumes_are_not_local() {
+        let mount = |path: &str, fs: &str| Mount { path: path.into(), fs_type: fs.into() };
+        let mounts = [
+            mount("/", "btrfs"),
+            mount("/mnt/medias", "autofs"),
+            mount("/mnt/nas", "autofs"),
+            mount("/mnt/nas", "cifs"),
+            mount("/mnt/usb", "fuseblk"),
+        ];
+        let local = |path: &str| on_local_disk(&mounts, Path::new(path));
+        assert!(local("/home/a"));
+        assert!(local("/mnt/medias2"));
+        for path in ["/mnt/medias/films", "/mnt/nas", "/mnt/usb/x"] {
+            assert!(!local(path), "{path}");
+        }
+    }
 
     #[test]
     fn rename_never_overwrites() {
