@@ -22,6 +22,7 @@ use crate::fsutil;
 const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Mémoire maximale pour décoder une image : une photo de 100 Mpx passe, une bombe non.
 const MAX_ALLOC: u64 = 512 * 1024 * 1024;
+const SOFTWARE: &str = "hdg-files";
 const NATIVE_TYPES: [&str; 9] = [
     "image/png",
     "image/jpeg",
@@ -111,6 +112,52 @@ pub fn load(
     }
 }
 
+/// Comme [`load`], mais renvoie un fichier PNG écrit par ce programme, que l'interface peut lire
+/// sans exposer son décodeur à une image venue d'ailleurs.
+///
+/// `spare` reçoit ce que le cache commun ne peut pas prendre : disque plein, dossier en lecture
+/// seule, vignette d'une vignette.
+pub fn file(
+    cache: &Path,
+    spare: &Path,
+    path: &Path,
+    uri: &str,
+    modified: i64,
+    content_type: &str,
+    size: Size,
+) -> Result<PathBuf> {
+    let name = format!("{}.png", hex(&Md5::digest(uri.as_bytes())));
+    let cached = cache.join(size.dir()).join(&name);
+    let shared = !path.starts_with(cache);
+    if shared && is_ours(&cached, modified) {
+        return Ok(cached);
+    }
+    let image = load(cache, path, uri, modified, content_type, size)?;
+    // Une vignette d'une autre application est réécrite par nos soins, avec le même contenu.
+    if shared
+        && (is_ours(&cached, modified) || write_cached(&cached, &image, uri, modified).is_ok())
+    {
+        return Ok(cached);
+    }
+    let spare = spare.join(size.dir()).join(name);
+    write_cached(&spare, &image, uri, modified)?;
+    Ok(spare)
+}
+
+/// La vignette est-elle à jour et écrite par ce programme ? Seul l'en-tête est lu.
+fn is_ours(path: &Path, modified: i64) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    let Ok(reader) = png::Decoder::new(BufReader::new(file)).read_info() else { return false };
+    let info = reader.info();
+    let has = |key: &str, value: &str| {
+        info.uncompressed_latin1_text.iter().any(|t| t.keyword == key && t.text == value)
+    };
+    info.width <= 1024
+        && info.height <= 1024
+        && has("Software", SOFTWARE)
+        && has("Thumb::MTime", &modified.to_string())
+}
+
 pub fn cache_dir() -> PathBuf {
     glib::user_cache_dir().join("thumbnails")
 }
@@ -189,7 +236,7 @@ fn write_cached(path: &Path, image: &RgbaImage, uri: &str, modified: i64) -> Res
     let failed = |e: png::EncodingError| Error::msg(e.to_string());
     encoder.add_text_chunk("Thumb::URI".into(), uri.into()).map_err(failed)?;
     encoder.add_text_chunk("Thumb::MTime".into(), modified.to_string()).map_err(failed)?;
-    encoder.add_text_chunk("Software".into(), "hdg-files".into()).map_err(failed)?;
+    encoder.add_text_chunk("Software".into(), SOFTWARE.into()).map_err(failed)?;
     let mut writer = encoder.write_header().map_err(failed)?;
     writer.write_image_data(image.as_raw()).map_err(failed)?;
     writer.finish().map_err(failed)?;
@@ -357,6 +404,29 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(get(5).unwrap().dimensions(), (256, 128));
         assert!(get(6).is_err(), "une date différente invalide le cache");
+    }
+
+    #[test]
+    fn interface_only_reads_our_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, spare) = (tmp.path().join("cache"), tmp.path().join("prive"));
+        let path = sample(tmp.path());
+        let uri = "file:///image.png";
+        let get = || file(&cache, &spare, &path, uri, 5, "image/png", Size::Large).unwrap();
+        let shared = get();
+        assert!(shared.starts_with(&cache) && is_ours(&shared, 5) && !is_ours(&shared, 6));
+
+        // Une autre application remplace la vignette : elle est réécrite avant d'être montrée.
+        let mut encoder = png::Encoder::new(fs::File::create(&shared).unwrap(), 1, 1);
+        encoder.add_text_chunk("Thumb::MTime".into(), "5".into()).unwrap();
+        encoder.write_header().unwrap().write_image_data(&[7]).unwrap();
+        assert!(!is_ours(&shared, 5));
+        assert_eq!(get(), shared);
+        assert!(is_ours(&shared, 5));
+
+        // Une vignette de vignette ne va pas dans le cache commun.
+        let nested = file(&cache, &spare, &shared, "file:///v", 5, "image/png", Size::Large);
+        assert!(nested.unwrap().starts_with(&spare));
     }
 
     #[test]
