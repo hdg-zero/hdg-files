@@ -243,7 +243,7 @@ ColumnLayout {
     Component {
         id: swatches
         RowLayout {
-            id: palette
+            id: shades
 
             // Nom, couleur, nom, couleur…
             readonly property var colors: root.info?.options ?? []
@@ -252,29 +252,29 @@ ColumnLayout {
             spacing: Theme.spacingMd
             Heading {}
             Flow {
-                Layout.preferredWidth: Math.min(palette.colors.length / 2 * 30, root.width * 0.6)
+                Layout.preferredWidth: Math.min(shades.colors.length / 2 * 30, root.width * 0.6)
                 spacing: 6
                 layoutDirection: Qt.RightToLeft
                 Repeater {
-                    model: palette.colors.length / 2
+                    model: shades.colors.length / 2
                     AbstractButton {
                         id: dot
 
                         required property int index
                         // La disposition part de la droite : le premier reste à gauche.
-                        readonly property int rank: palette.colors.length / 2 - 1 - index
-                        readonly property string shade: palette.colors[2 * rank + 1] ?? "#000000"
+                        readonly property int rank: shades.colors.length / 2 - 1 - index
+                        readonly property string shade: shades.colors[2 * rank + 1] ?? "#000000"
 
                         implicitWidth: 24
                         implicitHeight: 24
                         focusPolicy: Qt.StrongFocus
                         hoverEnabled: true
-                        text: palette.colors[2 * rank] ?? ""
+                        text: shades.colors[2 * rank] ?? ""
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: text
-                        Accessible.checked: palette.current === shade
+                        Accessible.checked: shades.current === shade
                         onClicked: {
-                            palette.current = shade;
+                            shades.current = shade;
                             root.set(shade);
                         }
                         Tip {
@@ -284,7 +284,7 @@ ColumnLayout {
                         background: Rectangle {
                             radius: 12
                             color: "transparent"
-                            border.width: palette.current === dot.shade || dot.visualFocus ? 2 : 0
+                            border.width: shades.current === dot.shade || dot.visualFocus ? 2 : 0
                             border.color: dot.visualFocus ? Theme.textPrimary : dot.shade
                         }
                         contentItem: Item {

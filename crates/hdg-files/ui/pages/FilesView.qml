@@ -46,14 +46,14 @@ FocusScope {
     // Rectangle de l'élément courant dans `item`, pour y accrocher une question.
     function anchorRect(item) {
         const index = page?.marks.cursor ?? -1;
-        const cell = listed && index >= 0 ? view.itemAtIndex(index) : null;
+        const cell = listed && index >= 0 ? scene.itemAtIndex(index) : null;
         const area = cell ? cell.mapToItem(item, 0, 0, cell.width, cell.tileHeight) : mapToItem(item, width / 2, height / 3, 0, 0);
         return Qt.rect(area.x, area.y, area.width, area.height);
     }
 
     function openMenuHere() {
         const index = page?.marks.cursor ?? -1;
-        const cell = page?.marks.selected > 0 ? view.itemAtIndex(index) : null;
+        const cell = page?.marks.selected > 0 ? scene.itemAtIndex(index) : null;
         const point = cell ? cell.mapToItem(null, Math.min(cell.width / 2, 120), cell.tileHeight / 2) : mapToItem(null, 24, 24);
         window.openMenu("selection", point);
     }
@@ -95,13 +95,13 @@ FocusScope {
         const step = steps[event.key];
         const action = actions[keyName(event)];
         if (step !== undefined && !alt) {
-            view.led = true;
+            scene.led = true;
             if (!grid && (step === "left" || step === "right")) {
                 return true;
             }
             Bridge.request("move", {
-                page: page.pageId, by: step, columns: view.across,
-                rows: Math.max(1, Math.floor(view.height / view.cellHeight) - 1), extend: shift, keep: ctrl
+                page: page.pageId, by: step, columns: scene.across,
+                rows: Math.max(1, Math.floor(scene.height / scene.cellHeight) - 1), extend: shift, keep: ctrl
             });
         } else if (action !== undefined) {
             window.action(action);
@@ -151,23 +151,23 @@ FocusScope {
     // ── Vue ───────────────────────────────────────────────────────────────────────────────────
 
     function range() {
-        if (page === null || view.height <= 0) {
+        if (page === null || scene.height <= 0) {
             return;
         }
         const margin = 3;
-        const first = Math.max(0, Math.floor(view.contentY / view.cellHeight) - margin) * view.across;
-        const count = (Math.ceil(view.height / view.cellHeight) + 1 + 2 * margin) * view.across;
+        const first = Math.max(0, Math.floor(scene.contentY / scene.cellHeight) - margin) * scene.across;
+        const count = (Math.ceil(scene.height / scene.cellHeight) + 1 + 2 * margin) * scene.across;
         const text = `${page.pageId} ${first} ${count}`;
-        if (text !== view.asked) {
-            view.asked = text;
+        if (text !== scene.asked) {
+            scene.asked = text;
             Bridge.request("range", { page: page.pageId, first: first, count: count });
         }
     }
 
     // Autre onglet : sa position revient avec lui.
     onPageChanged: {
-        view.asked = "";
-        view.visit = -1;
+        scene.asked = "";
+        scene.visit = -1;
         settle();
     }
     onInfoChanged: settle()
@@ -177,13 +177,13 @@ FocusScope {
         if (!info) {
             return;
         }
-        view.count = info.count;
-        if (view.visit !== info.visit) {
-            const same = view.visit === -1 && page.scroll > 0;
-            view.visit = info.visit;
-            view.led = false;
-            view.scrollTo(same ? page.scroll : 0);
-            page.scroll = view.contentY;
+        scene.count = info.count;
+        if (scene.visit !== info.visit) {
+            const same = scene.visit === -1 && page.scroll > 0;
+            scene.visit = info.visit;
+            scene.led = false;
+            scene.scrollTo(same ? page.scroll : 0);
+            page.scroll = scene.contentY;
         }
         Qt.callLater(range);
     }
@@ -191,8 +191,8 @@ FocusScope {
     Connections {
         target: root.page
         function onReveal(index) {
-            view.count = root.info.count;
-            view.show(index);
+            scene.count = root.info.count;
+            scene.show(index);
         }
     }
 
@@ -207,7 +207,7 @@ FocusScope {
     // Cases de taille fixe : la place d'un élément se calcule, et le même petit nombre de cases sert
     // pour tout le dossier. GridView ferait de même, mais perd sa position quand elles changent.
     Flickable {
-        id: view
+        id: scene
 
         property int count: 0
         // Dernière demande de lignes, et passage affiché.
@@ -296,22 +296,22 @@ FocusScope {
         ScrollBar.vertical: Bar {
             parent: root
             x: root.width - width
-            y: view.y
-            height: view.height
+            y: scene.y
+            height: scene.height
         }
 
         Repeater {
             id: cells
-            model: root.listed ? view.slots : 0
+            model: root.listed ? scene.slots : 0
             delegate: root.grid ? tile : line
         }
         Pointer {
             id: pointer
-            width: view.width
+            width: scene.width
             // Le fond reste cliquable sous un dossier court.
-            height: Math.max(view.contentHeight, view.height)
+            height: Math.max(scene.contentHeight, scene.height)
             files: root
-            view: view
+            view: scene
         }
     }
 
@@ -319,14 +319,14 @@ FocusScope {
         id: tile
         GridItem {
             files: root
-            view: view
+            view: scene
         }
     }
     Component {
         id: line
         ListItem {
             files: root
-            view: view
+            view: scene
         }
     }
 
@@ -417,7 +417,7 @@ FocusScope {
         active: root.window.manager
         windowId: root.window.windowId
         keyboard: root.keyboard
-        target: () => ({ view: root.listed ? view.under(drag.x - view.x, drag.y - view.y) : null })
+        target: () => ({ view: root.listed ? scene.under(drag.x - scene.x, drag.y - scene.y) : null })
     }
     Rectangle {
         // Dépôt dans le dossier affiché : la vue entière est cernée.
