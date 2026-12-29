@@ -142,12 +142,12 @@ const NODES = {
   thumbs: { x: 490, y: 114, w: 200, label: "File des vignettes", sub: "éléments visibles d’abord", src: "crates/hdg-files/src/thumbs.rs", text: "Ne demande que les vignettes des éléments à l’écran, les plus récents d’abord." },
   listing: { x: 30, y: 222, w: 200, label: "Lecture et recherche", sub: "par lots, en parallèle", src: "crates/hdg-files-core/src/listing.rs, search.rs", text: "Envoie les 200 premiers éléments aussitôt lus, puis le reste par lots. La recherche parcourt les sous-dossiers sur plusieurs cœurs." },
   ops: { x: 260, y: 222, w: 200, label: "Opérations", sub: "copie sûre et journal", src: "crates/hdg-files-core/src/ops/", text: "Copie sous un nom temporaire, renomme sans écraser, et rend la liste exacte de ce qui a changé. Cette liste s’inverse." },
-  thumbnail: { x: 490, y: 222, w: 200, label: "Vignettes", sub: "décodeurs Rust", src: "crates/hdg-files-core/src/thumbnail.rs", text: "Décode les images en Rust, avec une limite de mémoire. Le cache est celui du bureau." },
+  thumbnail: { x: 490, y: 222, w: 200, label: "Vignettes", sub: "décodeurs Rust, PDF", src: "crates/hdg-files-core/src/thumbnail.rs", text: "Décode les images en Rust, avec une limite de mémoire. Les PDF sont dessinés en Rust aussi, dans un processus à part qui ne peut ouvrir aucun autre fichier. Le cache est celui du bureau." },
   trash: { x: 145, y: 286, w: 200, label: "Corbeille", sub: "norme FreeDesktop", src: "crates/hdg-files-core/src/trash.rs", text: "Écrit la corbeille directement, pour savoir exactement quel élément restaurer lors d’une annulation." },
-  archive: { x: 375, y: 286, w: 200, label: "Archives", sub: "zip, tar, 7z, iso…", src: "crates/hdg-files-core/src/archive.rs", text: "Pilote bsdtar dans un processus séparé. L’extraction se fait dans un nouveau dossier, jamais par-dessus vos fichiers." },
+  archive: { x: 375, y: 286, w: 200, label: "Archives", sub: "zip, tar, 7z, iso…", src: "crates/hdg-files-core/src/archive.rs", text: "Ouvrir une archive l’extrait. Pilote bsdtar dans un processus séparé. L’extraction se fait dans un nouveau dossier, jamais par-dessus vos fichiers." },
   kernel: { x: 30, y: 394, w: 200, label: "Noyau Linux", sub: "reflink, renameat2, inotify", src: "crates/hdg-files-core/src/fsutil.rs", text: "Les copies restent dans le noyau quand le système de fichiers le permet, et inotify signale les changements." },
   gvfs: { x: 260, y: 394, w: 200, label: "GVfs", sub: "smb, sftp, mtp", src: "bibliothèque GIO", text: "Donne accès aux partages réseau et aux téléphones, avec les montages communs à tout le bureau." },
-  bwrap: { x: 490, y: 394, w: 200, label: "bubblewrap", sub: "vidéos et PDF", src: "crates/hdg-files-core/src/thumbnail.rs", text: "Enferme les programmes de vignettes : pas de réseau, pas de dossier personnel, 20 secondes au plus. Sans bubblewrap, ils ne sont pas lancés." },
+  bwrap: { x: 490, y: 394, w: 200, label: "bubblewrap", sub: "vidéos", src: "crates/hdg-files-core/src/thumbnail.rs", text: "Enferme les programmes de vignettes : pas de réseau, pas de dossier personnel, 20 secondes au plus. Sans bubblewrap, ils ne sont pas lancés." },
 };
 
 const LINKS = [
@@ -167,7 +167,7 @@ const COMMANDS = [
   ["Alt+Origine", "Dossier personnel"],
   ["Entrée", "Ouvrir"],
   ["Ctrl+Entrée", "Ouvrir dans un nouvel onglet"],
-  ["Espace", "Aperçu ; les flèches passent au fichier suivant"],
+  ["Espace", "Aperçu d’une image, d’un texte ou d’un PDF ; ← et → passent au fichier voisin"],
   ["F2", "Renommer, par lot si plusieurs éléments ; ou le signet qui a le focus"],
   ["Ctrl+C / Ctrl+X / Ctrl+V", "Copier, couper, coller"],
   ["Ctrl+Z / Ctrl+Maj+Z", "Annuler, rétablir"],

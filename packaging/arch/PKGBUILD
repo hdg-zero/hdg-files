@@ -1,6 +1,6 @@
 # Maintainer: hdg-zero
 pkgname=hdg-files
-pkgver=0.4.0
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Gestionnaire de fichiers Qt Quick pour Arch Linux et Hyprland : rapide, annulable, proche de GNOME Fichiers"
 arch=('x86_64')
@@ -12,7 +12,7 @@ depends=('glib2' 'glibc' 'hicolor-icon-theme' 'inter-font' 'libarchive' 'libgcc'
 makedepends=('cargo' 'cmake' 'wayland-protocols')
 options=('!debug' '!lto')
 optdepends=(
-    'bubblewrap: isole les programmes de vignettes (vidéos, PDF)'
+    'bubblewrap: isole les programmes de vignettes (vidéos)'
     'ffmpegthumbnailer: vignettes des vidéos'
     'gvfs: montage des clés USB et des disques, SFTP, WebDAV et FTP'
     'gvfs-smb: partages Windows'

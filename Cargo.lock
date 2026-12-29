@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "hdg-files"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "clap",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "hdg-files-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "gio",
  "glib",

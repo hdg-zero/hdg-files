@@ -28,7 +28,8 @@
 | **Jamais de fichier à moitié copié** | Une copie n'apparaît sous son nom définitif qu'une fois complète. Un déplacement entre deux volumes ne supprime l'original qu'après écriture sur le disque. |
 | **Gros dossiers sans attente** | Affichage dès le premier lot, tri étalé, vues recyclées. Un dossier de 100 000 fichiers est lu en une demi-seconde. |
 | **Recherche immédiate** | Commencez à taper. Par nom sans casse ni accents, par contenu, par type et par date, sur tous les cœurs. |
-| **Vignettes isolées** | Images décodées en Rust ; vidéos et PDF traités dans `bubblewrap`, sans réseau ni accès au dossier personnel. |
+| **Archives et PDF intégrés** | Un double clic extrait une archive ; la barre d'espace feuillette un PDF. Aucune autre application n'est nécessaire. |
+| **Fichiers non fiables isolés** | Images et PDF décodés en Rust, les PDF dans un processus à part ; vidéos traitées dans `bubblewrap`, sans réseau ni accès au dossier personnel. |
 | **Fait pour Hyprland** | Thème « Verre noir » de [hdg-hyprland](https://github.com/hdg-zero/hdg-hyprland), tuiles étroites prises en charge, tout au clavier. Même socle [Quickshell](https://quickshell.org) que le bureau, fluide sans carte graphique. |
 
 ## Installer
@@ -153,7 +154,11 @@ Installé dans `~/.local`, hdg-files n'est vu que par `xdg-desktop-portal` 1.21 
 
 <kbd>F1</kbd> affiche la liste complète, qui se filtre aussi dans la [documentation interactive](https://hdg-zero.github.io/hdg-files/#raccourcis).
 
-**Glisser-déposer.** Déposer déplace sur le même volume et copie vers un autre ; <kbd>Ctrl</kbd> force la copie, <kbd>Maj</kbd> le déplacement. Dossiers, signets, volumes, barre de chemin et corbeille se surlignent quand ils acceptent le dépôt.
+**Glisser-déposer.** Déposer déplace, même vers un autre volume ; <kbd>Ctrl</kbd> copie. Un fichier venu d'une application qui n'autorise que la copie est copié. Dossiers, signets, volumes, barre de chemin et corbeille se surlignent quand ils acceptent le dépôt.
+
+**Archives.** Ouvrir une archive l'extrait à côté d'elle, dans un nouveau dossier si elle contient plusieurs éléments : `zip`, `7z`, `rar`, `tar` et ses variantes, `cab`, `lha`, `xar`. Un fichier compressé seul (`gz`, `xz`, `zst`, `bz2`, `lz4`, `lzma`, `lz`, `Z`) redonne le fichier d'origine. « Extraire vers… » choisit le dossier, « Compresser… » crée un `zip`, `tar.zst`, `tar.xz` ou `7z`.
+
+**Aperçu.** <kbd>Espace</kbd> montre une image, un texte ou un PDF. Dans un PDF, <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Page</kbd>, <kbd>Origine</kbd> et <kbd>Fin</kbd> font défiler les pages ; <kbd>←</kbd> <kbd>→</kbd> passent au fichier voisin.
 
 **Signets.** <kbd>Ctrl</kbd>+<kbd>D</kbd> ajoute le dossier affiché. Glissez un signet entre deux autres pour changer son rang ; clic droit pour le renommer ou le retirer. Un signet estompé vise un dossier local qui n'existe plus.
 
@@ -165,6 +170,9 @@ Installé dans `~/.local`, hdg-files n'est vu que par `xdg-desktop-portal` 1.21 
 <tr>
 <td><img src="docs/images/lot.png" alt="Renommage par lot avec aperçu des noms" /><br><sub>Renommage par lot, avec aperçu</sub></td>
 <td><img src="docs/images/recherche.png" alt="Recherche dans un dossier" /><br><sub>Recherche dans les sous-dossiers</sub></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/images/pdf.png" alt="Aperçu d'un PDF par-dessus la fenêtre" /><br><sub>Aperçu d'un PDF, avec la barre d'espace</sub></td>
 </tr>
 </table>
 
@@ -204,8 +212,9 @@ flowchart LR
     O --> T
     O -- reflink, copy_file_range --> K[(Noyau Linux)]
     O -- smb, sftp, mtp --> G[GVfs]
-    V -- vidéos, PDF --> B[bubblewrap]
-    A --> C[bsdtar]
+    V -- vidéos --> B[bubblewrap]
+    V -- PDF --> D[Lecteur de PDF<br>processus à part]
+    A --> C[bsdtar, bsdcat]
 ```
 
 Le détail, avec les garanties de chaque opération et leurs limites, est dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -213,7 +222,8 @@ Le détail, avec les garanties de chaque opération et leurs limites, est dans [
 ### Limites actuelles
 
 - Interface en français uniquement.
-- Archives chiffrées non prises en charge.
+- Archives et PDF protégés par un mot de passe non pris en charge.
+- Aperçu d'un PDF : ni zoom, ni sélection du texte. Une police chinoise, japonaise ou coréenne absente du document est remplacée par une police latine.
 - Sélecteur de fichiers : les emplacements distants sans chemin local (GVfs sans FUSE) sont signalés, mais pas transmis à l'application.
 - L'annulation est conservée tant que l'application tourne, pas d'une session à l'autre.
 - Une suppression définitive et le vidage de la corbeille ne s'annulent pas ; une confirmation est demandée.
