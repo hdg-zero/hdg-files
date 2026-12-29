@@ -1,7 +1,6 @@
 //! Interface `org.freedesktop.FileManager1` : « Afficher dans le dossier » des autres applications.
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 
 use crate::location::Location;
 use crate::{app, properties};
@@ -26,7 +25,7 @@ const XML: &str = r#"
   </interface>
 </node>"#;
 
-pub fn export(app: &adw::Application) {
+pub fn export(app: &gio::Application) {
     let Some(connection) = app.dbus_connection() else {
         tracing::warn!("pas de bus de session : « Afficher dans le dossier » est indisponible");
         return;
@@ -58,8 +57,9 @@ pub fn export(app: &adw::Application) {
                 }
                 _ => {
                     app::show_items(&files);
-                    if let Some(window) = app::state().windows.borrow().last() {
-                        properties::show(&window.widget, files);
+                    let window = app::state().windows.borrow().last().cloned();
+                    if let Some(window) = window {
+                        properties::show(&window, files);
                     }
                 }
             }

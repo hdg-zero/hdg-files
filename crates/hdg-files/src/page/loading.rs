@@ -1,27 +1,28 @@
 //! Remplissage du modèle : lecture du dossier, recherche et surveillance des changements.
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 use hdg_files_core::ops::native_path;
 use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
 use hdg_files_core::search::{self, Query};
 use hdg_files_core::{Entry, Error, listing, trash};
 
-use super::{Page, compare};
-use crate::item::FileItem;
+use super::{Item, Page, Status, compare};
 use crate::location::Location;
+use crate::thumbs::Thumb;
+use crate::{dialogs, recent};
 
 /// Au-delà, relire tout le dossier coûte moins cher que d'appliquer chaque changement.
 const MAX_INCREMENTAL: usize = 400;
 const FLUSH_DELAY: Duration = Duration::from_millis(120);
 const SPINNER_DELAY: Duration = Duration::from_millis(250);
-/// À partir de ce nombre, le tri est étalé pour ne pas figer l'interface.
-const INCREMENTAL_SORT: u32 = 20_000;
+/// Intervalle minimal entre deux tris pendant un chargement.
+const REFRESH_DELAY: Duration = Duration::from_millis(100);
 
 enum Message {
     Batch(Vec<Entry>),
@@ -30,29 +31,29 @@ enum Message {
 
 impl Page {
     /// Affiche `location` sans toucher à l'historique.
-    pub(super) fn show(self: &Rc<Self>, location: Location, select: Vec<gio::File>) {
-        self.location.replace(location.clone());
+    pub(super) fn show(&self, location: Location, select: Vec<gio::File>) {
+        let old = self.location.replace(location.clone());
+        let fresh = old != location || self.is_searching() || self.model.borrow().items.is_empty();
         self.query.replace(None);
         self.pending_select.replace(select.iter().map(|f| f.uri().into()).collect());
-        self.columns.adapt(&location, false);
-        self.start(move |cancel, emit| read(&location, cancel, emit));
+        self.start(fresh, move |cancel, emit| read(&location, cancel, emit));
         self.watch();
-        if let Some(host) = self.host() {
-            host.page_changed(self);
+        if let Some(window) = self.window() {
+            window.location_changed(self.id);
         }
     }
 
-    pub fn reload(self: &Rc<Self>) {
+    pub fn reload(&self) {
         let query = self.query.borrow().clone();
         let selected: Vec<String> = self.selected_files().iter().map(|f| f.uri().into()).collect();
         if !selected.is_empty() {
             self.pending_select.replace(selected);
         }
         match query {
-            Some(query) => self.run_search(query),
+            Some(query) => self.run_search(query, false),
             None => {
                 let location = self.location();
-                self.start(move |cancel, emit| read(&location, cancel, emit));
+                self.start(false, move |cancel, emit| read(&location, cancel, emit));
             }
         }
     }
@@ -62,40 +63,41 @@ impl Page {
     }
 
     /// Lance une recherche sous le dossier courant, ou revient au dossier si `query` est vide.
-    pub fn search(self: &Rc<Self>, query: Option<Query>) {
+    pub fn search(&self, query: Option<Query>) {
         match query {
             Some(query) => {
                 self.query.replace(Some(query.clone()));
-                self.columns.adapt(&self.location(), true);
-                self.run_search(query);
+                self.run_search(query, true);
             }
             None if self.is_searching() => {
                 self.query.replace(None);
-                self.columns.adapt(&self.location(), false);
-                self.reload();
+                let location = self.location();
+                self.start(true, move |cancel, emit| read(&location, cancel, emit));
             }
             None => return,
         }
-        if let Some(host) = self.host() {
-            host.page_changed(self);
+        if let Some(window) = self.window() {
+            window.page_changed();
         }
     }
 
-    fn run_search(self: &Rc<Self>, query: Query) {
+    fn run_search(&self, query: Query, fresh: bool) {
         // Les vues spéciales n'ont pas d'arborescence : on cherche dans le dossier personnel.
         let root = self
             .location()
             .folder()
             .cloned()
             .unwrap_or_else(|| gio::File::for_path(glib::home_dir()));
-        self.start(move |cancel, emit| {
+        self.start(fresh, move |cancel, emit| {
             search::run(&root, &query, cancel, &|b| emit(b)).map(|_| ())
         });
     }
 
-    /// Vide le modèle et le remplit depuis un thread. Un chargement précédent est abandonné.
+    /// Remplit le modèle depuis un thread. Un chargement précédent est abandonné. Sans `fresh`,
+    /// le contenu actuel reste affiché jusqu'à la fin : une relecture ne fait pas sauter la vue.
     fn start(
-        self: &Rc<Self>,
+        &self,
+        fresh: bool,
         work: impl FnOnce(&gio::Cancellable, &(dyn Fn(Vec<Entry>) + Sync)) -> Result<(), Error>
         + Send
         + 'static,
@@ -104,7 +106,7 @@ impl Page {
         let cancel = gio::Cancellable::new();
         self.load.replace(cancel.clone());
         self.loading.set(true);
-        self.keep_top.set(true);
+        self.status.replace(Status::List);
         self.changed.borrow_mut().clear();
 
         let (sender, receiver) = async_channel::unbounded();
@@ -118,44 +120,59 @@ impl Page {
             let _ = sender.send_blocking(Message::Done(result));
         });
 
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(SPINNER_DELAY, {
-            let (weak, cancel) = (weak.clone(), cancel.clone());
-            move || {
-                if let Some(page) = weak.upgrade()
-                    && page.loading.get()
-                    && !cancel.is_cancelled()
-                    && (page.store.n_items() == 0 || page.watch_pending.get())
-                {
-                    // Sans réponse du volume, l'attente peut durer : les fichiers du dossier
-                    // précédent ne doivent pas passer pour ceux de celui-ci.
-                    page.by_uri.borrow_mut().clear();
-                    page.store.remove_all();
-                    page.stack.set_visible_child_name("loading");
-                }
+        let answered = Rc::new(Cell::new(false));
+        let (this, spinner, late) = (self.this.clone(), cancel.clone(), answered.clone());
+        glib::timeout_add_local_once(SPINNER_DELAY, move || {
+            if let Some(page) = this.upgrade()
+                && page.loading.get()
+                && !spinner.is_cancelled()
+                && (page.count() == 0 || page.watch_pending.get() || fresh && !late.get())
+            {
+                // Sans réponse du volume, l'attente peut durer : les fichiers du dossier
+                // précédent ne doivent pas passer pour ceux de celui-ci.
+                page.replace_items(Vec::new());
+                page.status.replace(Status::Loading);
+                page.refresh();
             }
         });
 
+        let this = self.this.clone();
         glib::spawn_future_local(async move {
             // L'ancien contenu reste affiché jusqu'au premier lot : pas de clignotement.
             let mut first = true;
+            let mut kept = Vec::new();
             while let Ok(message) = receiver.recv().await {
-                let Some(page) = weak.upgrade() else { return };
+                let Some(page) = this.upgrade() else { return };
                 if cancel.is_cancelled() {
                     return;
                 }
+                answered.set(true);
                 if std::mem::take(&mut first) {
                     // Le dossier vient de répondre : on peut le surveiller sans attendre.
                     if page.watch_pending.get() {
                         page.watch();
                     }
-                    page.by_uri.borrow_mut().clear();
-                    page.store.remove_all();
+                    if fresh {
+                        page.replace_items(Vec::new());
+                        page.visit.set(page.visit.get() + 1);
+                        page.range.set((0, page.range.get().1));
+                    }
                 }
                 match message {
-                    Message::Batch(entries) => page.insert(entries),
+                    Message::Batch(entries) if fresh => {
+                        page.insert(entries);
+                        if page.count() == 0 {
+                            page.refresh();
+                        } else {
+                            page.refresh_soon();
+                        }
+                    }
+                    Message::Batch(entries) => kept.extend(entries),
                     Message::Done(result) => {
                         page.loading.set(false);
+                        if !fresh {
+                            page.replace_items(kept);
+                        }
                         page.loaded(result);
                         return;
                     }
@@ -165,66 +182,100 @@ impl Page {
     }
 
     fn insert(&self, entries: Vec<Entry>) {
-        let mut by_uri = self.by_uri.borrow_mut();
-        let items: Vec<FileItem> = entries
-            .into_iter()
-            .filter_map(|entry| {
-                let uri = entry.file.uri().to_string();
-                if by_uri.contains_key(&uri) {
-                    return None;
-                }
-                let item = FileItem::new(entry);
-                by_uri.insert(uri, item.clone());
-                Some(item)
-            })
-            .collect();
-        drop(by_uri);
-        self.sorted.set_incremental(self.store.n_items() + items.len() as u32 > INCREMENTAL_SORT);
-        self.store.extend_from_slice(&items);
+        let mut model = self.model.borrow_mut();
+        for entry in entries {
+            let uri = entry.file.uri().to_string();
+            if !model.by_uri.contains_key(&uri) {
+                let index = model.items.len();
+                model.by_uri.insert(uri.clone(), index);
+                model.items.push(Item::new(entry, uri));
+            }
+        }
     }
 
-    fn loaded(self: &Rc<Self>, result: Result<(), Error>) {
+    /// Remplace tout le contenu. Un élément inchangé garde sa vignette et son décompte.
+    fn replace_items(&self, entries: Vec<Entry>) {
+        let mut old: HashMap<String, Item> = {
+            let mut model = self.model.borrow_mut();
+            model.by_uri.clear();
+            model.shown.clear();
+            model.band.clear();
+            (model.cursor, model.anchor, model.selected) = (None, None, 0);
+            let items = std::mem::take(&mut model.items);
+            if entries.is_empty() {
+                return;
+            }
+            items.into_iter().filter(|i| !i.gone).map(|i| (i.uri.clone(), i)).collect()
+        };
+        self.insert(entries);
+        for item in &mut self.model.borrow_mut().items {
+            if let Some(old) = old.remove(&item.uri) {
+                item.children = old.children;
+                if old.entry.modified == item.entry.modified && old.entry.size == item.entry.size {
+                    item.thumb = old.thumb;
+                }
+            }
+        }
+    }
+
+    /// Trie et affiche. L'élément attendu est sélectionné dès qu'il est là.
+    fn refresh(&self) {
+        self.refresh_pending.set(false);
+        let start = Instant::now();
+        self.arrange();
+        self.refresh_time.set(start.elapsed());
+        self.publish_all();
+        self.apply_pending_select();
+        if let Some(window) = self.window() {
+            window.selection_changed();
+        }
+    }
+
+    fn refresh_soon(&self) {
+        if self.refresh_pending.replace(true) {
+            return;
+        }
+        let this = self.this.clone();
+        let delay = REFRESH_DELAY.max(self.refresh_time.get() * 4);
+        glib::timeout_add_local_once(delay, move || {
+            if let Some(page) = this.upgrade()
+                && page.refresh_pending.get()
+            {
+                page.refresh();
+            }
+        });
+    }
+
+    fn loaded(&self, result: Result<(), Error>) {
         match result {
             Ok(()) => {
-                self.update_visible_child();
-                self.update_pill();
-                self.settle();
+                self.status.replace(Status::List);
+                self.refresh();
+                // Ce qui n'est pas arrivé n'existe pas : une création ultérieure du même nom ne
+                // doit pas prendre la sélection.
+                self.pending_select.borrow_mut().clear();
             }
             Err(Error::Cancelled) => {}
             Err(Error::NotMounted) => self.mount(),
             Err(error) => {
-                let retry = gtk::Button::builder()
-                    .label("Réessayer")
-                    .halign(gtk::Align::Center)
-                    .css_classes(["pill"])
-                    .build();
-                let weak = Rc::downgrade(self);
-                retry.connect_clicked(move |_| {
-                    if let Some(page) = weak.upgrade() {
-                        page.reload();
-                    }
-                });
-                self.show_status(
-                    "dialog-error-symbolic",
-                    "Impossible d'afficher ce dossier",
-                    &error.to_string(),
-                    Some(&retry),
-                );
+                self.replace_items(Vec::new());
+                self.status.replace(Status::Error(error.to_string()));
+                self.refresh();
             }
         }
     }
 
     /// Monte l'emplacement distant, avec demande d'identifiants si nécessaire, puis recharge.
-    fn mount(self: &Rc<Self>) {
+    fn mount(&self) {
         let Some(folder) = self.location().folder().cloned() else { return };
-        self.stack.set_visible_child_name("loading");
-        let operation = gtk::MountOperation::new(self.host().map(|h| h.toplevel()).as_ref());
-        let weak = Rc::downgrade(self);
+        self.set_status(Status::Loading);
+        let operation = dialogs::mount_operation(self.window().map(|w| w.id));
+        let this = self.this.clone();
         glib::spawn_future_local(async move {
             let result = folder
                 .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&operation))
                 .await;
-            let Some(page) = weak.upgrade() else { return };
+            let Some(page) = this.upgrade() else { return };
             if page.location() != Location::Folder(folder) {
                 return;
             }
@@ -244,7 +295,7 @@ impl Page {
 
     // ── Surveillance ──────────────────────────────────────────────────────────────────────────
 
-    fn watch(self: &Rc<Self>) {
+    fn watch(&self) {
         self.monitors.borrow_mut().clear();
         self.watch_pending.set(false);
         match self.location() {
@@ -261,9 +312,9 @@ impl Page {
                     return;
                 };
                 monitor.set_rate_limit(200);
-                let weak = Rc::downgrade(self);
+                let this = self.this.clone();
                 monitor.connect_changed(move |_, file, other, event| {
-                    let Some(page) = weak.upgrade() else { return };
+                    let Some(page) = this.upgrade() else { return };
                     // La fin d'écriture arrive avec ChangesDoneHint : inutile de relire avant.
                     if event == gio::FileMonitorEvent::Changed {
                         return;
@@ -276,41 +327,45 @@ impl Page {
                 self.monitors.borrow_mut().push(monitor);
             }
             Location::Recent => {
-                let weak = Rc::downgrade(self);
-                let manager = gtk::RecentManager::default();
-                let handler = Rc::new(std::cell::Cell::new(None));
-                let slot = Rc::clone(&handler);
-                let id = manager.connect_changed(move |manager| match weak.upgrade() {
-                    Some(page) if page.location() == Location::Recent => page.reload(),
-                    // Onglet fermé ou parti ailleurs : on se désabonne.
-                    _ => {
-                        if let Some(id) = slot.take() {
-                            manager.disconnect(id);
-                        }
+                let file = gio::File::for_path(recent::path());
+                let flags = gio::FileMonitorFlags::NONE;
+                let Ok(monitor) = file.monitor_file(flags, gio::Cancellable::NONE) else { return };
+                let this = self.this.clone();
+                monitor.connect_changed(move |_, _, _, event| {
+                    let done = matches!(
+                        event,
+                        gio::FileMonitorEvent::ChangesDoneHint | gio::FileMonitorEvent::Deleted
+                    );
+                    if let Some(page) = this.upgrade().filter(|_| done) {
+                        page.reload();
                     }
                 });
-                handler.set(Some(id));
+                self.monitors.borrow_mut().push(monitor);
             }
             // Prévenus par Event::Places.
             Location::Trash | Location::Starred => {}
         }
     }
 
-    fn queue_change(self: &Rc<Self>, file: &gio::File) {
+    fn queue_change(&self, file: &gio::File) {
         self.changed.borrow_mut().insert(file.uri().into());
+        self.flush_soon();
+    }
+
+    fn flush_soon(&self) {
         if self.flush_scheduled.replace(true) {
             return;
         }
-        let weak = Rc::downgrade(self);
+        let this = self.this.clone();
         glib::timeout_add_local_once(FLUSH_DELAY, move || {
-            if let Some(page) = weak.upgrade() {
+            if let Some(page) = this.upgrade() {
                 page.flush_scheduled.set(false);
                 page.flush();
             }
         });
     }
 
-    pub(super) fn files_changed(self: &Rc<Self>, changed: &[gio::File], select: &[gio::File]) {
+    pub(super) fn files_changed(&self, changed: &[gio::File], select: &[gio::File]) {
         let Some(folder) = self.location().folder().cloned() else {
             return;
         };
@@ -318,6 +373,7 @@ impl Page {
         let select: Vec<String> = select.iter().filter(here).map(|f| f.uri().into()).collect();
         if !select.is_empty() && !self.is_searching() {
             self.pending_select.replace(select);
+            self.apply_pending_select();
         }
         for file in changed.iter().filter(|f| self.is_searching() || here(f)) {
             self.queue_change(file);
@@ -330,19 +386,12 @@ impl Page {
         }
     }
 
-    fn flush(self: &Rc<Self>) {
+    fn flush(&self) {
         // Pendant un chargement, la lecture en cours verra peut-être déjà le changement : on
         // attend qu'elle finisse pour ne rien manquer.
         if self.loading.get() {
-            let pending = !self.changed.borrow().is_empty();
-            if pending && !self.flush_scheduled.replace(true) {
-                let weak = Rc::downgrade(self);
-                glib::timeout_add_local_once(FLUSH_DELAY, move || {
-                    if let Some(page) = weak.upgrade() {
-                        page.flush_scheduled.set(false);
-                        page.flush();
-                    }
-                });
+            if !self.changed.borrow().is_empty() {
+                self.flush_soon();
             }
             return;
         }
@@ -354,10 +403,8 @@ impl Page {
             self.reload();
             return;
         }
-        let folder = self.location().folder().cloned();
-        let searching = self.is_searching();
         let load = self.load.borrow().clone();
-        let weak = Rc::downgrade(self);
+        let this = self.this.clone();
         glib::spawn_future_local(async move {
             let cancel = load.clone();
             let read = gio::spawn_blocking(move || {
@@ -370,26 +417,31 @@ impl Page {
                     .collect::<Vec<_>>()
             })
             .await;
-            let (Some(page), Ok(read)) = (weak.upgrade(), read) else { return };
+            let (Some(page), Ok(read)) = (this.upgrade(), read) else { return };
             // L'onglet a pu changer de dossier pendant la lecture.
-            if load.is_cancelled() {
-                return;
+            if !load.is_cancelled() {
+                page.apply_changes(read);
             }
-            let mut added = Vec::new();
-            let mut removed = HashSet::new();
-            let mut moved = HashSet::new();
-            let order = page.order.get();
+        });
+    }
+
+    fn apply_changes(&self, read: Vec<(String, Option<Entry>)>) {
+        let folder = self.location().folder().cloned();
+        let searching = self.is_searching();
+        let order = self.order.get();
+        let mut added = Vec::new();
+        let mut arranged = true;
+        {
+            let mut model = self.model.borrow_mut();
             for (uri, entry) in read {
-                let known = page.by_uri.borrow().get(&uri).cloned();
+                let known = model.by_uri.get(&uri).copied();
                 match (entry, known) {
-                    (Some(entry), Some(item)) => {
-                        let same_place = item.with(|old| {
-                            old.hidden == entry.hidden && compare(old, &entry, order).is_eq()
-                        });
+                    (Some(entry), Some(index)) => {
+                        let item = &mut model.items[index];
+                        let old = &item.entry;
+                        arranged &=
+                            old.hidden == entry.hidden && compare(old, &entry, order).is_eq();
                         item.update(entry);
-                        if !same_place {
-                            moved.insert(item);
-                        }
                     }
                     (Some(entry), None) => {
                         let inside = folder
@@ -400,34 +452,44 @@ impl Page {
                             added.push(entry);
                         }
                     }
-                    (None, Some(item)) => {
-                        page.by_uri.borrow_mut().remove(&uri);
-                        removed.insert(item);
+                    (None, Some(index)) => {
+                        model.by_uri.remove(&uri);
+                        model.items[index].gone = true;
+                        arranged = false;
                     }
                     (None, None) => {}
                 }
             }
-            // Le tri et le filtre ne regardent un élément que si sa position est signalée. Un seul
-            // parcours du modèle suffit pour tous.
-            if !moved.is_empty() {
-                let positions: Vec<u32> = (0..)
-                    .zip(page.store.iter::<FileItem>())
-                    .filter(|(_, item)| item.as_ref().is_ok_and(|i| moved.contains(i)))
-                    .map(|(position, _)| position)
-                    .collect();
-                for position in positions {
-                    page.store.items_changed(position, 1, 1);
-                }
-            }
-            if !removed.is_empty() {
-                page.store
-                    .retain(|o| o.downcast_ref::<FileItem>().is_none_or(|i| !removed.contains(i)));
-            }
-            page.insert(added);
-            page.update_visible_child();
-            page.update_pill();
-            page.apply_pending_select();
-        });
+        }
+        if added.is_empty() && arranged {
+            self.publish_rows();
+            self.selection_changed();
+            return;
+        }
+        self.insert(added);
+        self.refresh();
+    }
+}
+
+impl Item {
+    fn new(entry: Entry, uri: String) -> Self {
+        Self {
+            entry,
+            uri,
+            children: None,
+            counted: false,
+            thumb: Thumb::None,
+            selected: false,
+            gone: false,
+        }
+    }
+
+    fn update(&mut self, entry: Entry) {
+        if self.entry.modified != entry.modified || self.entry.size != entry.size {
+            self.thumb = Thumb::None;
+        }
+        self.counted = false;
+        self.entry = entry;
     }
 }
 
@@ -459,7 +521,7 @@ fn read(
             Ok(())
         }
         Location::Recent => {
-            read_uris(recent_uris(), cancel, emit);
+            read_uris(recent::uris(), cancel, emit);
             Ok(())
         }
     }
@@ -472,24 +534,4 @@ fn read_uris(uris: Vec<String>, cancel: &gio::Cancellable, emit: &(dyn Fn(Vec<En
         .filter_map(|uri| listing::read_one(&gio::File::for_uri(uri), cancel).ok())
         .collect();
     emit(entries);
-}
-
-/// Fichiers récents de GTK. `GtkRecentManager` n'est utilisable que dans le thread principal :
-/// ici on lit directement le fichier qu'il partage.
-fn recent_uris() -> Vec<String> {
-    let mut file = glib::BookmarkFile::new();
-    if file.load_from_file(glib::user_data_dir().join("recently-used.xbel")).is_err() {
-        return Vec::new();
-    }
-    let mut dated: Vec<(i64, String)> = file
-        .uris()
-        .iter()
-        .map(|uri| {
-            let visited = file.visited_date_time(uri).map_or(0, |d| d.to_unix());
-            (visited, uri.to_string())
-        })
-        .collect();
-    dated.sort_unstable_by(|a, b| b.cmp(a));
-    dated.truncate(300);
-    dated.into_iter().map(|(_, uri)| uri).collect()
 }

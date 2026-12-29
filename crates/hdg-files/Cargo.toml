@@ -6,17 +6,25 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish = false
-description = "Gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland"
+description = "Gestionnaire de fichiers Qt Quick pour Arch Linux et Hyprland"
 
 [dependencies]
-adw.workspace = true
 async-channel.workspace = true
 clap.workspace = true
-gdk-wayland.workspace = true
-gtk.workspace = true
+gio.workspace = true
+glib.workspace = true
 hdg-files-core = { path = "../hdg-files-core" }
+image.workspace = true
+percent-encoding.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
 
 [lints]
 workspace = true

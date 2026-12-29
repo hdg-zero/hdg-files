@@ -3,8 +3,7 @@
 //! Tout se passe dans le dossier personnel, sans droit administrateur et sans toucher aux
 //! fichiers de Nautilus.
 
-use gtk::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 use hdg_files_core::fsutil::write_atomic;
 
 use crate::app::APP_ID;

@@ -2,187 +2,130 @@
 
 use std::rc::Rc;
 
-use adw::prelude::*;
-use gtk::gdk;
 use hdg_files_core::config::{Config, Theme, Thumbnails};
+use serde_json::json;
 
-use super::{config, group};
-use crate::actions;
-use crate::app::{self, APP_ID};
+use super::form::{Dialog, Form, Row};
 use crate::theme::ACCENTS;
 use crate::window::Window;
-
-fn switch(title: &str, subtitle: &str, on: bool, set: fn(&mut Config, bool)) -> adw::SwitchRow {
-    let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
-    row.connect_active_notify(move |row| {
-        let on = row.is_active();
-        app::state().update_config(|c| set(c, on));
-    });
-    row
-}
-
-fn combo(title: &str, choices: &[&str], selected: u32, set: fn(&mut Config, u32)) -> adw::ComboRow {
-    let row = adw::ComboRow::builder()
-        .title(title)
-        .model(&gtk::StringList::new(choices))
-        .selected(selected)
-        .build();
-    row.connect_selected_notify(move |row| {
-        let selected = row.selected();
-        app::state().update_config(|c| set(c, selected));
-    });
-    row
-}
+use crate::{actions, app};
 
 pub fn preferences(window: &Rc<Window>) {
-    let current = config();
-
-    let accent = accent_row(&current);
-    accent.set_sensitive(current.theme == Theme::VerreNoir);
-    let theme = combo(
-        "Thème",
-        &["Verre noir", "Système"],
-        u32::from(current.theme == Theme::System),
-        |c, i| c.theme = if i == 0 { Theme::VerreNoir } else { Theme::System },
-    );
-    let row = accent.clone();
-    theme.connect_selected_notify(move |theme| row.set_sensitive(theme.selected() == 0));
-
-    let single = switch(
-        "Ouvrir d'un seul clic",
-        "Ctrl+clic pour sélectionner",
-        current.single_click,
-        |c, on| c.single_click = on,
-    );
-    let hidden =
-        switch("Fichiers cachés", "Ctrl+H", current.show_hidden, |c, on| c.show_hidden = on);
-    let first =
-        switch("Dossiers en premier", "", current.folders_first, |c, on| c.folders_first = on);
-
-    let thumbnails = combo(
-        "Afficher des vignettes",
-        &["Fichiers locaux", "Toujours", "Jamais"],
-        match current.thumbnails {
-            Thumbnails::Local => 0,
-            Thumbnails::Always => 1,
-            Thumbnails::Never => 2,
-        },
-        |c, i| {
-            c.thumbnails = match i {
-                0 => Thumbnails::Local,
-                1 => Thumbnails::Always,
-                _ => Thumbnails::Never,
-            };
-        },
-    );
-    let size = adw::SpinRow::with_range(1.0, 10_000.0, 10.0);
-    size.set_title("Taille maximale des fichiers");
-    size.set_subtitle("En Mio");
-    size.set_value(current.thumbnail_max_mib as f64);
-    size.connect_value_notify(|row| {
-        let value = row.value() as u64;
-        app::state().update_config(|c| c.thumbnail_max_mib = value);
-    });
-
-    let terminal = adw::EntryRow::builder()
-        .title("Commande du terminal (vide : automatique)")
-        .text(&current.terminal)
-        .show_apply_button(true)
-        .build();
-    terminal.connect_apply(|row| {
-        let text = row.text().to_string();
-        app::state().update_config(|c| c.terminal = text);
-    });
-
-    let page = adw::PreferencesPage::new();
-    page.add(&group("Apparence", &[theme.upcast_ref(), accent.upcast_ref()]));
-    page.add(&group("Dossiers", &[single.upcast_ref(), hidden.upcast_ref(), first.upcast_ref()]));
-    page.add(&group("Vignettes", &[thumbnails.upcast_ref(), size.upcast_ref()]));
-    page.add(&group("Intégration", &[terminal.upcast_ref()]));
-    let dialog = adw::PreferencesDialog::builder().title("Préférences").build();
-    dialog.add(&page);
-    dialog.present(Some(&window.widget));
-}
-
-/// Pastilles des accents de hdg-hyprland.
-fn accent_row(current: &Config) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title("Accent").build();
-    let swatches = gtk::Box::builder().spacing(8).valign(gtk::Align::Center).build();
-    let mut first: Option<gtk::ToggleButton> = None;
-    for (name, color) in ACCENTS {
-        let button = gtk::ToggleButton::builder()
-            .css_classes(["swatch", "circular"])
-            .tooltip_text(name)
-            .active(current.accent.eq_ignore_ascii_case(color))
-            .build();
-        button.update_property(&[gtk::accessible::Property::Label(name)]);
-        let dot = gtk::DrawingArea::builder().content_width(22).content_height(22).build();
-        dot.set_halign(gtk::Align::Center);
-        dot.set_valign(gtk::Align::Center);
-        dot.set_draw_func(move |_, context, width, height| {
-            let Ok(rgba) = gdk::RGBA::parse(color) else { return };
-            let (w, h) = (f64::from(width), f64::from(height));
-            context.set_source_rgb(
-                f64::from(rgba.red()),
-                f64::from(rgba.green()),
-                f64::from(rgba.blue()),
-            );
-            context.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
-            let _ = context.fill();
-        });
-        button.set_child(Some(&dot));
-        match &first {
-            Some(first) => button.set_group(Some(first)),
-            None => first = Some(button.clone()),
-        }
-        button.connect_toggled(move |button| {
-            if button.is_active() {
-                app::state().update_config(|c| c.accent = color.into());
+    let current = app::state().config.borrow().clone();
+    let thumbnails = match current.thumbnails {
+        Thumbnails::Local => 0,
+        Thumbnails::Always => 1,
+        Thumbnails::Never => 2,
+    };
+    let system = current.theme == Theme::System;
+    let mut accent = Row::swatches("accent", "Accent", &current.accent).enabled(!system);
+    accent.options = ACCENTS.iter().flat_map(|(n, c)| [(*n).to_owned(), (*c).to_owned()]).collect();
+    let mib = i64::try_from(current.thumbnail_max_mib).unwrap_or(i64::MAX).clamp(1, 10_000);
+    let mut form = Form::new("Préférences", "")
+        .group(
+            "Apparence",
+            [Row::choice("theme", "Thème", ["Verre noir", "Système"], usize::from(system)), accent],
+        )
+        .group(
+            "Dossiers",
+            [
+                Row::switch("single", "Ouvrir d'un seul clic", current.single_click)
+                    .detail("Ctrl+clic pour sélectionner"),
+                Row::switch("hidden", "Fichiers cachés", current.show_hidden).detail("Ctrl+H"),
+                Row::switch("first", "Dossiers en premier", current.folders_first),
+            ],
+        )
+        .group(
+            "Vignettes",
+            [
+                Row::choice(
+                    "thumbnails",
+                    "Afficher des vignettes",
+                    ["Fichiers locaux", "Toujours", "Jamais"],
+                    thumbnails,
+                ),
+                Row::number("size", "Taille maximale des fichiers", mib, 1, 10_000)
+                    .detail("En Mio"),
+            ],
+        )
+        .group(
+            "Intégration",
+            [Row::text("terminal", "Commande du terminal", current.terminal)
+                .placeholder("Automatique")],
+        )
+        .cancel("Fermer");
+    form.panel = true;
+    Dialog::with_changes(window, form, |dialog, key| {
+        let value = dialog.form.borrow().value(key);
+        let set = |change: &dyn Fn(&mut Config)| app::state().update_config(change);
+        match key {
+            "theme" => {
+                let system = value.number() == 1;
+                set(&|c| c.theme = if system { Theme::System } else { Theme::VerreNoir });
+                dialog.update(|form| {
+                    if let Some(row) = form.row("accent") {
+                        row.enabled = !system;
+                    }
+                });
             }
-        });
-        swatches.append(&button);
-    }
-    row.add_suffix(&swatches);
-    row
+            "accent" => {
+                if let Some((_, color)) = ACCENTS.iter().find(|(_, c)| *c == value.text()) {
+                    set(&|c| c.accent = (*color).into());
+                }
+            }
+            "single" => set(&|c| c.single_click = value.on()),
+            "hidden" => set(&|c| c.show_hidden = value.on()),
+            "first" => set(&|c| c.folders_first = value.on()),
+            "thumbnails" => set(&|c| {
+                c.thumbnails = match value.number() {
+                    0 => Thumbnails::Local,
+                    1 => Thumbnails::Always,
+                    _ => Thumbnails::Never,
+                }
+            }),
+            "size" => set(&|c| c.thumbnail_max_mib = value.number().clamp(1, 10_000) as u64),
+            "terminal" => set(&|c| c.terminal = value.text().into()),
+            _ => {}
+        }
+    });
 }
 
 pub fn shortcuts(window: &Rc<Window>) {
-    let page = adw::PreferencesPage::new();
+    let mut form = Form::new("Raccourcis clavier", "").cancel("Fermer");
+    form.panel = true;
     for (title, entries) in actions::SHORTCUTS {
-        let group = adw::PreferencesGroup::builder().title(title).build();
-        for (keys, effect) in entries {
-            let row = adw::ActionRow::builder().title(*effect).build();
-            let label = gtk::Label::builder()
-                .label(*keys)
-                .css_classes(["keycap"])
-                .valign(gtk::Align::Center)
-                .build();
-            row.add_suffix(&label);
-            group.add(&row);
-        }
-        page.add(&group);
+        form = form.group(title, entries.iter().map(|(keys, effect)| Row::keycap(effect, keys)));
     }
-    let view = adw::ToolbarView::builder().content(&page).build();
-    view.add_top_bar(&adw::HeaderBar::new());
-    adw::Dialog::builder()
-        .title("Raccourcis clavier")
-        .content_width(560)
-        .content_height(620)
-        .child(&view)
-        .build()
-        .present(Some(&window.widget));
+    Dialog::open(window, form);
 }
 
 pub fn about(window: &Rc<Window>) {
-    adw::AboutDialog::builder()
-        .application_name("hdg-files")
-        .application_icon(APP_ID)
-        .version(env!("CARGO_PKG_VERSION"))
-        .developer_name("hdg-zero")
-        .comments("Gestionnaire de fichiers pour Arch Linux et Hyprland.")
-        .website(env!("CARGO_PKG_REPOSITORY"))
-        .issue_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues"))
-        .license_type(gtk::License::MitX11)
-        .build()
-        .present(Some(&window.widget));
+    let link = |key, label: &str, url: &str| {
+        let mut row = Row::info(key, label, url);
+        row.action = Some("open");
+        row
+    };
+    const SITE: &str = env!("CARGO_PKG_REPOSITORY");
+    const ISSUES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues");
+    let mut form = Form::new("hdg-files", "Gestionnaire de fichiers pour Arch Linux et Hyprland.")
+        .rows([
+            Row::info("version", "Version", env!("CARGO_PKG_VERSION")),
+            Row::info("license", "Licence", "MIT"),
+            link("site", "Site", SITE),
+            link("issues", "Signaler un problème", ISSUES),
+        ]);
+    form.icon = Some(json!({ "app": true }));
+    let window = Rc::clone(window);
+    let parent = Rc::downgrade(&window);
+    Dialog::with_changes(&window, form.cancel("Fermer"), move |_, key| {
+        let url = match key {
+            "site" => SITE,
+            "issues" => ISSUES,
+            _ => return,
+        };
+        let opened = gio::AppInfo::launch_default_for_uri(url, gio::AppLaunchContext::NONE);
+        if let (Err(error), Some(window)) = (opened, parent.upgrade()) {
+            window.toast(&format!("Lien non ouvert : {}", error.message()));
+        }
+    });
 }

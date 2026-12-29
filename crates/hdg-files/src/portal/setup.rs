@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gtk::glib;
 use hdg_files_core::fsutil::write_atomic;
 use hdg_files_core::portals_conf as conf;
 

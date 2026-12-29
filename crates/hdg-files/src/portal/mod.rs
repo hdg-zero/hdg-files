@@ -1,29 +1,27 @@
 //! Sélecteur de fichiers du bureau : service `org.freedesktop.impl.portal.FileChooser`.
 //!
 //! Il tourne dans son propre processus, lancé par D-Bus à la première demande : une panne ici ne
-//! ferme pas le gestionnaire de fichiers, et inversement. Il s'arrête après un temps sans demande.
+//! ferme pas le gestionnaire de fichiers, et inversement. L'interface ne tourne que tant qu'une
+//! demande est ouverte, et le service s'arrête peu après la dernière.
 
 mod picker;
 pub mod setup;
-mod widgets;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::os::unix::process::CommandExt;
-use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 use hdg_files_core::chooser::{self, Method, Request};
 use hdg_files_core::config::Config;
 
+use crate::app;
+use crate::bridge::Shell;
 use crate::dbus::{NAME_ACQUIRED, call_bus};
-use crate::{actions, app};
 pub use picker::Picker;
 
-/// Classe des fenêtres du sélecteur, distincte de celle du gestionnaire de fichiers.
+/// Nom du processus. `portal.qml` donne la même classe à ses fenêtres.
 const APP_ID: &str = "io.github.hdg_zero.Files.Portal";
 const DBUS: &str = "org.freedesktop.DBus";
 const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.hdg_files";
@@ -83,7 +81,8 @@ pub enum Response {
 
 /// Une application hostile ne doit pas pouvoir couvrir l'écran de fenêtres.
 const MAX_OPEN: usize = 20;
-const IDLE: Duration = Duration::from_secs(300);
+/// Sans demande, le service s'arrête : il redémarre en quelques millisecondes.
+const IDLE: Duration = Duration::from_secs(10);
 /// Entre l'abandon du nom et l'arrêt : le temps de recevoir une demande déjà en route.
 const GRACE: Duration = Duration::from_secs(1);
 
@@ -104,43 +103,12 @@ struct Service {
     leaving: Cell<bool>,
 }
 
-/// Relance le programme avec les portails coupés pour GTK et libadwaita, ou rend `None` si c'est
-/// déjà fait. Le portail attend ce service pour démarrer : le lui demander en retour, pour un
-/// thème ou une préférence, bloquerait les deux jusqu'au délai de D-Bus.
-pub fn without_portals() -> Option<glib::ExitCode> {
-    const ADWAITA: &str = "ADW_DISABLE_PORTAL";
-    if std::env::var_os(ADWAITA).is_some() {
-        return None;
-    }
-    let mut debug = std::env::var("GDK_DEBUG").unwrap_or_default();
-    if !debug.is_empty() {
-        debug.push(',');
-    }
-    debug.push_str("no-portals");
-    let program = std::env::current_exe().ok()?;
-    // Modifier l'environnement du processus en cours demanderait du code non sûr. `exec` garde le
-    // même numéro de processus, donc le suivi par systemd et D-Bus.
-    let error = Command::new(program)
-        .args(std::env::args_os().skip(1))
-        .env(ADWAITA, "1")
-        .env("GDK_DEBUG", debug)
-        .exec();
-    tracing::warn!(%error, "portails laissés actifs pour l'interface");
-    None
-}
-
-/// Sans `GApplication` : au démarrage, celle de GTK interroge elle aussi le portail et l'attend.
+/// Ce processus ne doit jamais interroger le portail avant d'avoir répondu : le portail l'attend
+/// pour démarrer, et les deux se bloqueraient.
 pub fn run() -> glib::ExitCode {
     glib::set_prgname(Some(APP_ID));
     glib::set_application_name("Sélecteur de fichiers");
-    if let Err(error) = adw::init() {
-        tracing::error!("affichage indisponible : {error}");
-        return glib::ExitCode::FAILURE;
-    }
-    gtk::Window::set_default_icon_name(app::APP_ID);
-    let actions = gio::SimpleActionGroup::new();
-    app::install_state(None, actions.upcast_ref(), load_config(), save_display);
-    actions::setup_display(actions.upcast_ref());
+    app::install_state(None, Shell::Portal, load_config(), save_display);
 
     let main_loop = glib::MainLoop::new(None, false);
     if let Err(error) = Service::start(&main_loop) {

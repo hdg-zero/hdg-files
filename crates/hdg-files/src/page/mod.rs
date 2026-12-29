@@ -1,34 +1,33 @@
-//! Un onglet : emplacement, historique, modèle de données et deux vues du même contenu.
+//! Un onglet : emplacement, historique, contenu trié et sélection.
+//!
+//! L'interface n'en connaît que les lignes à l'écran. Un dossier de 100 000 éléments ne lui coûte
+//! pas plus qu'un petit.
 
-mod cells;
-mod columns;
-mod drops;
-mod input;
 mod loading;
+mod rows;
+mod select;
+
+pub use rows::describe_icon;
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 use hdg_files_core::config::{MAX_ZOOM, SortBy, View};
 use hdg_files_core::search::Query;
-use hdg_files_core::{Entry, format};
+use hdg_files_core::{Entry, Kind};
+use serde_json::json;
 
 use crate::app::{self, Event};
-use crate::host::{Host, HostRef};
-use crate::item::FileItem;
 use crate::location::Location;
+use crate::thumbs::Thumb;
+use crate::window::Window;
 
-pub use cells::set_class;
-pub use columns::kind_name;
-pub use drops::{Choice, accept_drops, accept_trash, follow_drag, watch_drag};
-pub use input::{VIEW_KEYS, popup};
-
-const GRID_SIZES: [i32; 5] = [48, 64, 96, 144, 224];
-const LIST_SIZES: [i32; 5] = [16, 24, 32, 48, 64];
+pub const GRID_SIZES: [i32; 5] = [48, 64, 96, 144, 224];
+pub const LIST_SIZES: [i32; 5] = [16, 24, 32, 48, 64];
 
 /// Position dans l'historique, avec ce qui était sélectionné.
 #[derive(Clone)]
@@ -47,37 +46,66 @@ pub struct Picking {
 /// Ordre d'affichage : critère, sens, dossiers d'abord.
 type Order = (SortBy, bool, bool);
 
+struct Item {
+    entry: Entry,
+    uri: String,
+    /// Nombre d'éléments d'un dossier, demandé quand il devient visible.
+    children: Option<u64>,
+    counted: bool,
+    thumb: Thumb,
+    selected: bool,
+    /// Retiré du dossier. Sa place reste, pour ne pas décaler les autres.
+    gone: bool,
+}
+
+/// Éléments du dossier et leur ordre d'affichage.
+#[derive(Default)]
+struct Model {
+    items: Vec<Item>,
+    by_uri: HashMap<String, usize>,
+    /// Rangs dans `items`, dans l'ordre affiché.
+    shown: Vec<usize>,
+    /// Élément qui a le clavier, et point de départ d'une sélection étendue.
+    cursor: Option<usize>,
+    anchor: Option<usize>,
+    /// Sélection au début d'un tracé au rectangle.
+    band: HashSet<usize>,
+    selected: usize,
+}
+
+/// Ce qu'affiche la page à la place des fichiers.
+#[derive(Debug, Clone, PartialEq)]
+enum Status {
+    List,
+    Loading,
+    Error(String),
+}
+
 pub struct Page {
-    pub root: gtk::Overlay,
-    stack: gtk::Stack,
-    status: adw::StatusPage,
-    pill: gtk::Label,
-    grid: gtk::GridView,
-    list: gtk::ColumnView,
-    columns: columns::Columns,
-
-    store: gio::ListStore,
-    filter: gtk::CustomFilter,
-    sorter: gtk::CustomSorter,
-    sorted: gtk::SortListModel,
-    /// Multiple, ou simple si le sélecteur n'attend qu'un élément.
-    pub selection: gtk::SelectionModel,
-    /// Accès direct par adresse, pour appliquer les changements surveillés.
-    by_uri: RefCell<HashMap<String, FileItem>>,
-
-    host: HostRef,
+    pub id: u64,
+    this: Weak<Self>,
+    window: RefCell<Weak<Window>>,
     picking: Option<Picking>,
     location: RefCell<Location>,
     back: RefCell<Vec<Visit>>,
     forward: RefCell<Vec<Visit>>,
     query: RefCell<Option<Query>>,
 
+    model: RefCell<Model>,
+    status: RefCell<Status>,
+    /// Lignes demandées par l'interface.
+    range: Cell<(usize, usize)>,
+    /// Change quand la vue doit repartir d'en haut.
+    visit: Cell<u64>,
+    /// L'élément courant doit être amené à l'écran.
+    reveal: Cell<bool>,
+    rows_pending: Cell<bool>,
+    refresh_pending: Cell<bool>,
+    /// Durée du dernier tri : les suivants s'espacent d'autant dans un très grand dossier.
+    refresh_time: Cell<Duration>,
+
     load: RefCell<gio::Cancellable>,
     loading: Cell<bool>,
-    /// Le clavier a été demandé avant que la vue ne soit affichée.
-    focus_waiting: Cell<bool>,
-    /// Dossier tout juste ouvert, que l'utilisateur n'a pas encore fait défiler.
-    keep_top: Cell<bool>,
     /// Éléments à sélectionner dès qu'ils apparaissent.
     pending_select: RefCell<Vec<String>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
@@ -85,207 +113,79 @@ pub struct Page {
     watch_pending: Cell<bool>,
     changed: RefCell<HashSet<String>>,
     flush_scheduled: Cell<bool>,
-    cells: RefCell<Vec<cells::Bound>>,
-    /// Préférences déjà appliquées au tri et au filtre : les refaire sur 100 000 éléments à
-    /// chaque cran de zoom figerait la vue.
+    /// Préférences déjà appliquées au tri et au filtre : les refaire sur 100 000 éléments à chaque
+    /// cran de zoom serait du temps perdu.
     order: Cell<Order>,
     show_hidden: Cell<bool>,
-    /// Vrai pendant que la sélection est modifiée par programme.
-    selecting: Cell<bool>,
-    /// Vrai pendant que le tri est appliqué par programme aux en-têtes de colonnes.
-    syncing_sort: Cell<bool>,
 }
 
 impl Page {
-    pub fn new(host: &Rc<dyn Host>, location: Location) -> Rc<Self> {
-        Self::build(host, location, None)
-    }
-
-    pub fn for_picker(host: &Rc<dyn Host>, location: Location, picking: Picking) -> Rc<Self> {
-        Self::build(host, location, Some(picking))
-    }
-
-    fn build(host: &Rc<dyn Host>, location: Location, picking: Option<Picking>) -> Rc<Self> {
-        let store = gio::ListStore::new::<FileItem>();
-        let filter = gtk::CustomFilter::new(|_| true);
-        let sorter = gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal);
-        let filtered = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
-        let sorted = gtk::SortListModel::new(Some(filtered), Some(sorter.clone()));
-        let multiple = picking.as_ref().is_none_or(|p| p.multiple);
-        let selection: gtk::SelectionModel = if multiple {
-            gtk::MultiSelection::new(Some(sorted.clone())).upcast()
-        } else {
-            gtk::SingleSelection::builder()
-                .model(&sorted)
-                .autoselect(false)
-                .can_unselect(true)
-                .build()
-                .upcast()
-        };
-
-        let grid = gtk::GridView::builder()
-            .css_classes(["files-grid", "view"])
-            .enable_rubberband(multiple)
-            .max_columns(40)
-            .vexpand(true)
-            .build();
-        let list = gtk::ColumnView::builder()
-            .css_classes(["files-list", "data-table", "view"])
-            .enable_rubberband(multiple)
-            .show_row_separators(false)
-            .vexpand(true)
-            .build();
-        grid.update_property(&[gtk::accessible::Property::Label("Contenu du dossier")]);
-        list.update_property(&[gtk::accessible::Property::Label("Contenu du dossier")]);
-
-        let status = adw::StatusPage::new();
-        let spinner = gtk::Spinner::builder()
-            .spinning(true)
-            .width_request(32)
-            .height_request(32)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .build();
-        let stack = gtk::Stack::new();
-        for (name, child) in
-            [("grid", grid.upcast_ref::<gtk::Widget>()), ("list", list.upcast_ref())]
-        {
-            let scroll = gtk::ScrolledWindow::builder().child(child).build();
-            stack.add_named(&scroll, Some(name));
-        }
-        stack.add_named(&status, Some("status"));
-        stack.add_named(&spinner, Some("loading"));
-
-        let pill = gtk::Label::builder()
-            .css_classes(["status-pill", "numeric"])
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::End)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .can_target(false)
-            .visible(false)
-            .build();
-        let config = app::state().config.borrow().clone();
-        let root = gtk::Overlay::builder().child(&stack).build();
-        root.add_overlay(&pill);
-
-        let page = Rc::new(Self {
-            root,
-            stack,
-            status,
-            pill,
-            columns: columns::Columns::new(&list),
-            grid,
-            list,
-            store,
-            filter,
-            sorter,
-            sorted,
-            selection,
-            by_uri: RefCell::default(),
-            host: HostRef::new(host),
+    pub fn new(location: Location, picking: Option<Picking>) -> Rc<Self> {
+        let state = app::state();
+        let config = state.config.borrow().clone();
+        let id = app::new_id();
+        let page = Rc::new_cyclic(|this| Self {
+            id,
+            this: this.clone(),
+            window: RefCell::default(),
             picking,
             location: RefCell::new(location.clone()),
             back: RefCell::default(),
             forward: RefCell::default(),
             query: RefCell::default(),
+            model: RefCell::default(),
+            status: RefCell::new(Status::List),
+            range: Cell::new((0, 120)),
+            visit: Cell::new(0),
+            reveal: Cell::new(false),
+            rows_pending: Cell::new(false),
+            refresh_pending: Cell::new(false),
+            refresh_time: Cell::default(),
             load: RefCell::new(gio::Cancellable::new()),
             loading: Cell::new(false),
-            focus_waiting: Cell::new(false),
-            keep_top: Cell::new(false),
             pending_select: RefCell::default(),
             monitors: RefCell::default(),
             watch_pending: Cell::new(false),
             changed: RefCell::default(),
             flush_scheduled: Cell::new(false),
-            cells: RefCell::default(),
             order: Cell::new((config.sort_by, config.sort_descending, config.folders_first)),
             show_hidden: Cell::new(config.show_hidden),
-            selecting: Cell::new(false),
-            syncing_sort: Cell::new(false),
         });
-        page.connect();
-        page.apply_config();
-        app::state().pages.borrow_mut().push(Rc::clone(&page));
         page.show(location, Vec::new());
         page
-    }
-
-    fn connect(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.filter.set_filter_func(glib::clone!(
-            #[strong]
-            weak,
-            move |object| {
-                let (Some(item), Some(page)) = (object.downcast_ref::<FileItem>(), weak.upgrade())
-                else {
-                    return false;
-                };
-                // La recherche a déjà écarté les fichiers cachés si besoin.
-                let visible =
-                    page.show_hidden.get() || !item.with(|e| e.hidden) || page.is_searching();
-                visible && page.picking.as_ref().is_none_or(|p| item.with(&p.shows))
-            }
-        ));
-        let page = weak.clone();
-        self.sorter.set_sort_func(move |a, b| {
-            let (Some(a), Some(b)) = (a.downcast_ref::<FileItem>(), b.downcast_ref::<FileItem>())
-            else {
-                return gtk::Ordering::Equal;
-            };
-            let Some(page) = page.upgrade() else { return gtk::Ordering::Equal };
-            a.with(|a| b.with(|b| compare(a, b, page.order.get()))).into()
-        });
-        self.selection.connect_selection_changed(glib::clone!(
-            #[strong]
-            weak,
-            move |_, _, _| {
-                if let Some(page) = weak.upgrade() {
-                    page.selection_changed();
-                }
-            }
-        ));
-        let weak = Rc::downgrade(self);
-        self.sorted.connect_pending_notify(move |sorted| {
-            if sorted.pending() == 0
-                && let Some(page) = weak.upgrade()
-                && !page.loading.get()
-            {
-                page.settle();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.sorted.connect_items_changed(move |_, _, _, _| {
-            if let Some(page) = weak.upgrade() {
-                page.update_visible_child();
-                page.update_pill();
-            }
-        });
-        self.setup_factories();
-        self.setup_input();
     }
 
     pub fn close(&self) {
         self.load.borrow().cancel();
         self.monitors.borrow_mut().clear();
-        app::state().pages.borrow_mut().retain(|p| !std::ptr::eq(&**p, self));
+        app::state().thumbs.keep(self.id, &HashSet::new());
     }
 
-    pub fn host(&self) -> Option<Rc<dyn Host>> {
-        self.host.get()
+    pub fn window(&self) -> Option<Rc<Window>> {
+        self.window.borrow().upgrade()
     }
 
-    pub fn set_host(&self, host: &Rc<dyn Host>) {
-        self.host.set(host);
+    pub fn set_window(&self, window: &Weak<Window>) {
+        self.window.replace(window.clone());
     }
 
     fn is_picker(&self) -> bool {
         self.picking.is_some()
     }
 
+    fn is_multiple(&self) -> bool {
+        self.picking.as_ref().is_none_or(|p| p.multiple)
+    }
+
+    /// L'interface n'affiche que l'onglet courant : décrire les autres serait du travail perdu.
+    fn is_shown(&self) -> bool {
+        self.window().is_some_and(|w| w.is_current(self.id))
+    }
+
     /// Le sélecteur propose d'autres types de fichiers.
     pub fn refilter(&self) {
-        self.filter.changed(gtk::FilterChange::Different);
-        self.update_visible_child();
+        self.arrange();
+        self.publish_all();
     }
 
     // ── Emplacement et historique ─────────────────────────────────────────────────────────────
@@ -309,30 +209,27 @@ impl Page {
         !self.forward.borrow().is_empty()
     }
 
-    fn visit(&self) -> Visit {
-        Visit {
-            location: self.location(),
-            selected: self.selected().iter().map(|e| e.file.clone()).collect(),
-        }
+    fn here(&self) -> Visit {
+        Visit { location: self.location(), selected: self.selected_files() }
     }
 
-    pub fn go(self: &Rc<Self>, location: Location) {
+    pub fn go(&self, location: Location) {
         self.go_and_select(location, Vec::new());
     }
 
-    pub fn go_and_select(self: &Rc<Self>, location: Location, select: Vec<gio::File>) {
+    pub fn go_and_select(&self, location: Location, select: Vec<gio::File>) {
         if self.location() != location {
-            self.back.borrow_mut().push(self.visit());
+            self.back.borrow_mut().push(self.here());
             self.forward.borrow_mut().clear();
         }
         self.show(location, select);
     }
 
-    pub fn go_back(self: &Rc<Self>) {
+    pub fn go_back(&self) {
         let previous = self.back.borrow_mut().pop();
         if let Some(previous) = previous {
             let left = self.location();
-            self.forward.borrow_mut().push(self.visit());
+            self.forward.borrow_mut().push(self.here());
             // Revenir au parent sélectionne le dossier que l'on quitte.
             let select = match (previous.selected.is_empty(), left.folder()) {
                 (true, Some(folder)) => vec![folder.clone()],
@@ -342,15 +239,15 @@ impl Page {
         }
     }
 
-    pub fn go_forward(self: &Rc<Self>) {
+    pub fn go_forward(&self) {
         let next = self.forward.borrow_mut().pop();
         if let Some(next) = next {
-            self.back.borrow_mut().push(self.visit());
+            self.back.borrow_mut().push(self.here());
             self.show(next.location, next.selected);
         }
     }
 
-    pub fn go_up(self: &Rc<Self>) {
+    pub fn go_up(&self) {
         let location = self.location();
         if let Some(parent) = location.parent() {
             let from = location.folder().cloned().into_iter().collect();
@@ -359,7 +256,7 @@ impl Page {
     }
 
     /// Quitte `root` s'il contient le dossier affiché : le volume vient d'être retiré.
-    pub fn leave(self: &Rc<Self>, root: &gio::File) {
+    pub fn leave(&self, root: &gio::File) {
         let inside =
             self.location.borrow().folder().is_some_and(|f| f.equal(root) || f.has_prefix(root));
         if inside {
@@ -367,187 +264,64 @@ impl Page {
         }
     }
 
-    // ── Sélection ─────────────────────────────────────────────────────────────────────────────
+    // ── Contenu ───────────────────────────────────────────────────────────────────────────────
 
-    fn item_at(&self, position: u32) -> Option<FileItem> {
-        self.selection.item(position)?.downcast().ok()
-    }
-
-    pub fn selected_items(&self) -> Vec<FileItem> {
-        let bits = self.selection.selection();
-        // Un dossier de 100 000 éléments sans sélection ne doit rien coûter.
-        (0..bits.size()).filter_map(|i| self.item_at(bits.nth(i as u32))).collect()
-    }
-
-    pub fn selected(&self) -> Vec<Entry> {
-        self.selected_items().iter().map(FileItem::entry).collect()
-    }
-
-    pub fn selected_files(&self) -> Vec<gio::File> {
-        self.selected_items().iter().map(FileItem::file).collect()
+    /// Nombre d'éléments affichés.
+    pub fn count(&self) -> usize {
+        self.model.borrow().shown.len()
     }
 
     /// Noms présents dans le dossier, pour prévenir les doublons.
     pub fn names(&self) -> HashSet<String> {
-        self.by_uri.borrow().values().map(|i| i.with(|e| e.name.clone())).collect()
+        let model = self.model.borrow();
+        model.items.iter().filter(|i| !i.gone).map(|i| i.entry.name.clone()).collect()
     }
 
-    fn position_of(&self, item: &FileItem) -> Option<u32> {
-        (0..self.selection.n_items()).find(|i| self.item_at(*i).as_ref() == Some(item))
+    pub fn entry_at(&self, index: usize) -> Option<Entry> {
+        let model = self.model.borrow();
+        model.shown.get(index).map(|i| model.items[*i].entry.clone())
     }
 
-    fn select_only(&self, position: u32) {
-        self.selection.select_item(position, true);
-    }
-
-    /// Sélectionne les éléments attendus déjà présents, et amène le premier à l'écran.
-    fn apply_pending_select(&self) {
-        let wanted = self.pending_select.borrow().clone();
-        if wanted.is_empty() {
-            return;
-        }
-        let items: Vec<FileItem> = {
-            let by_uri = self.by_uri.borrow();
-            wanted.iter().filter_map(|uri| by_uri.get(uri).cloned()).collect()
+    /// Refait la liste affichée : filtre, puis tri.
+    fn arrange(&self) {
+        let mut model = self.model.borrow_mut();
+        let model = &mut *model;
+        let rank = model.cursor.and_then(|c| model.shown.iter().position(|i| *i == c));
+        // La recherche a déjà écarté les fichiers cachés si besoin.
+        let all = self.show_hidden.get() || self.is_searching();
+        let visible = |item: &Item| {
+            !item.gone
+                && (all || !item.entry.hidden)
+                && self.picking.as_ref().is_none_or(|p| (p.shows)(&item.entry))
         };
-        if items.is_empty() {
-            return;
-        }
-        let set: HashSet<&FileItem> = items.iter().collect();
-        let positions: Vec<u32> = (0..self.selection.n_items())
-            .filter(|i| self.item_at(*i).is_some_and(|item| set.contains(&item)))
-            .collect();
-        let Some(&first) = positions.first() else { return };
-        let chosen = gtk::Bitset::new_empty();
-        for position in &positions {
-            chosen.add(*position);
-        }
-        self.selecting.set(true);
-        if self.selection.is::<gtk::SingleSelection>() {
-            self.select_only(first);
-        } else {
-            let all = gtk::Bitset::new_range(0, self.selection.n_items());
-            self.selection.set_selection(&chosen, &all);
-        }
-        self.scroll_to(first);
-        self.selecting.set(false);
-        if positions.len() == wanted.len() {
-            self.pending_select.borrow_mut().clear();
-        }
-    }
-
-    /// Place la vue une fois le contenu lu et trié : sur la sélection attendue, sinon en haut.
-    /// Les lots insérés avant l'élément ancré auraient sinon fait descendre la vue.
-    fn settle(&self) {
-        if self.sorted.pending() > 0 {
-            return;
-        }
-        let top = self.keep_top.take() && self.pending_select.borrow().is_empty();
-        if top && self.sorted.n_items() > 0 {
-            match app::state().config.borrow().view {
-                View::Grid => self.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None),
-                View::List => self.list.scroll_to(0, None, gtk::ListScrollFlags::NONE, None),
+        model.shown.clear();
+        for (index, item) in model.items.iter_mut().enumerate() {
+            if visible(&*item) {
+                model.shown.push(index);
+            } else if item.selected {
+                item.selected = false;
+                model.selected -= 1;
             }
         }
-        self.apply_pending_select();
-    }
-
-    fn scroll_to(&self, position: u32) {
-        let flags = gtk::ListScrollFlags::FOCUS;
-        match app::state().config.borrow().view {
-            View::Grid => self.grid.scroll_to(position, flags, None),
-            View::List => self.list.scroll_to(position, None, flags, None),
+        let (items, order) = (&model.items, self.order.get());
+        model.shown.sort_unstable_by(|a, b| {
+            compare(&items[*a].entry, &items[*b].entry, order).then(a.cmp(b))
+        });
+        let seen = |i: &usize| !items[*i].gone && visible(&items[*i]);
+        model.cursor = model.cursor.filter(seen);
+        model.anchor = model.anchor.filter(seen);
+        // L'élément courant a disparu : le clavier reste à sa hauteur dans la liste.
+        if let (None, Some(rank)) = (model.cursor, rank) {
+            model.cursor = model.shown.get(rank).or_else(|| model.shown.last()).copied();
         }
     }
 
-    pub fn set_narrow(&self, narrow: bool) {
-        self.columns.set_narrow(narrow);
-    }
-
-    pub fn select_all(&self) {
-        self.selection.select_all();
-    }
-
-    pub fn invert_selection(&self) {
-        let count = self.selection.n_items();
-        let mask = gtk::Bitset::new_range(0, count);
-        let selected = gtk::Bitset::new_range(0, count);
-        selected.subtract(&self.selection.selection());
-        self.selection.set_selection(&selected, &mask);
-    }
-
-    /// Déplace la sélection d'un élément, pour l'aperçu.
-    pub fn select_neighbour(&self, offset: i32) -> Option<Entry> {
-        let current = self.selection.selection();
-        let position = if current.is_empty() { 0 } else { current.minimum() };
-        let next = position.checked_add_signed(offset)?;
-        let item = self.item_at(next)?;
-        self.select_only(next);
-        self.scroll_to(next);
-        Some(item.entry())
-    }
-
-    fn selection_changed(&self) {
-        // L'utilisateur a choisi autre chose : un élément attendu qui arriverait plus tard ne
-        // doit pas lui reprendre la sélection.
-        if !self.selecting.get() && !self.loading.get() {
-            self.pending_select.borrow_mut().clear();
-        }
-        self.update_pill();
-        if let Some(host) = self.host() {
-            host.selection_changed();
-        }
-    }
-
-    fn update_pill(&self) {
-        let items = self.selected_items();
-        let text = match &items[..] {
-            [] if self.is_searching() && self.sorted.n_items() > 0 => {
-                format::count(u64::from(self.sorted.n_items()), "résultat", "résultats")
-            }
-            [] => String::new(),
-            [one] => one.with(|e| {
-                if e.is_dir() {
-                    match one.children() {
-                        Some(n) => {
-                            format!("« {} », {}", e.name, format::count(n, "élément", "éléments"))
-                        }
-                        None => format!("« {} » sélectionné", e.name),
-                    }
-                } else {
-                    format!("« {} », {}", e.name, format::size(e.size))
-                }
-            }),
-            many => {
-                let bytes = many.iter().map(|i| i.with(|e| e.size)).sum();
-                format!(
-                    "{} sélectionnés, {}",
-                    format::count(many.len() as u64, "élément", "éléments"),
-                    format::size(bytes)
-                )
-            }
-        };
-        self.pill.set_visible(!text.is_empty());
-        self.pill.set_label(&text);
-    }
-
-    // ── Affichage ─────────────────────────────────────────────────────────────────────────────
-
-    pub fn focus(&self) {
-        let view: &gtk::Widget = match app::state().config.borrow().view {
-            View::Grid => self.grid.upcast_ref(),
-            View::List => self.list.upcast_ref(),
-        };
-        view.grab_focus();
-        self.focus_waiting.set(!view.is_mapped());
-    }
-
-    pub fn on_event(self: &Rc<Self>, event: &Event) {
+    pub fn on_event(&self, event: &Event) {
         match event {
             Event::Config => self.apply_config(),
-            Event::Clipboard => self.refresh_cells(),
+            Event::Clipboard => self.publish_rows_soon(),
             Event::Places => {
-                self.refresh_cells();
+                self.publish_rows_soon();
                 if matches!(*self.location.borrow(), Location::Trash | Location::Starred) {
                     self.reload();
                 }
@@ -557,107 +331,91 @@ impl Page {
         }
     }
 
-    fn apply_config(self: &Rc<Self>) {
+    fn apply_config(&self) {
         let state = app::state();
         let config = state.config.borrow().clone();
-        // Une seule vue est reliée au modèle : l'autre ne crée aucune cellule.
-        let none = None::<&gtk::SelectionModel>;
-        let model = Some(&self.selection);
-        match config.view {
-            View::Grid => {
-                self.list.set_model(none);
-                if self.grid.model().is_none() {
-                    self.grid.set_model(model);
-                }
-            }
-            View::List => {
-                self.grid.set_model(none);
-                if self.list.model().is_none() {
-                    self.list.set_model(model);
-                }
-            }
-        }
-        self.grid.set_single_click_activate(config.single_click);
-        self.list.set_single_click_activate(config.single_click);
-        if self.show_hidden.replace(config.show_hidden) != config.show_hidden {
-            self.filter.changed(if config.show_hidden {
-                gtk::FilterChange::LessStrict
-            } else {
-                gtk::FilterChange::MoreStrict
-            });
-        }
         let order = (config.sort_by, config.sort_descending, config.folders_first);
-        if self.order.replace(order) != order {
-            self.sorter.changed(gtk::SorterChange::Different);
+        let hidden = self.show_hidden.replace(config.show_hidden) != config.show_hidden;
+        let sorted = self.order.replace(order) != order;
+        if hidden || sorted {
+            self.arrange();
+            self.reveal.set(self.model.borrow().selected > 0);
         }
-        self.syncing_sort.set(true);
-        self.columns.show_sort(&self.list, config.sort_by, config.sort_descending);
-        self.syncing_sort.set(false);
-        self.refresh_cells();
-        self.update_visible_child();
+        self.publish_all();
     }
 
-    fn icon_size(&self) -> i32 {
-        let state = app::state();
-        let config = state.config.borrow();
-        match config.view {
-            View::Grid => GRID_SIZES[config.grid_zoom as usize],
-            View::List => LIST_SIZES[config.list_zoom as usize],
+    fn set_status(&self, status: Status) {
+        self.status.replace(status);
+        self.publish();
+    }
+
+    /// Ce qui remplace une liste vide : pictogramme, titre et explication.
+    fn empty_text(&self) -> (&'static str, &'static str, &'static str) {
+        if self.is_searching() {
+            return ("search", "Aucun résultat", "Essayez un autre nom ou élargissez les filtres.");
+        }
+        let holds = self.model.borrow().items.iter().any(|i| !i.gone);
+        match &*self.location.borrow() {
+            Location::Trash => ("trash", "La corbeille est vide", ""),
+            Location::Recent => ("recent", "Aucun fichier récent", ""),
+            Location::Starred => (
+                "star",
+                "Aucun favori",
+                "Ajoutez un élément aux favoris depuis son menu contextuel.",
+            ),
+            _ if self.is_picker() && holds => (
+                "folder",
+                "Rien à proposer ici",
+                "Les éléments d'un autre type et les fichiers cachés ne sont pas affichés.",
+            ),
+            Location::Folder(_) if holds => (
+                "folder",
+                "Aucun élément visible",
+                "Ce dossier ne contient que des fichiers cachés (Ctrl+H pour les afficher).",
+            ),
+            Location::Folder(_) => ("folder", "Ce dossier est vide", ""),
         }
     }
 
-    fn update_visible_child(&self) {
-        let view = match app::state().config.borrow().view {
-            View::Grid => "grid",
-            View::List => "list",
-        };
-        if self.sorted.n_items() > 0 {
-            self.stack.set_visible_child_name(view);
-        } else if self.loading.get() {
-            // « loading » n'est montré qu'après un délai, voir loading.rs.
-        } else {
-            self.show_empty();
+    /// Décrit la page, sans ses lignes.
+    fn publish(&self) {
+        if !self.is_shown() {
+            return;
         }
-    }
-
-    fn show_empty(&self) {
-        let (icon, title, text) = if self.is_searching() {
-            (
-                "system-search-symbolic",
-                "Aucun résultat",
-                "Essayez un autre nom ou élargissez les filtres.",
-            )
-        } else {
-            match &*self.location.borrow() {
-                Location::Trash => ("user-trash-symbolic", "La corbeille est vide", ""),
-                Location::Recent => ("document-open-recent-symbolic", "Aucun fichier récent", ""),
-                Location::Starred => (
-                    "starred-symbolic",
-                    "Aucun favori",
-                    "Ajoutez un élément aux favoris depuis son menu contextuel.",
-                ),
-                _ if self.is_picker() && self.store.n_items() > 0 => (
-                    "folder-symbolic",
-                    "Rien à proposer ici",
-                    "Les éléments d'un autre type et les fichiers cachés ne sont pas affichés.",
-                ),
-                Location::Folder(_) if self.store.n_items() > 0 => (
-                    "folder-symbolic",
-                    "Aucun élément visible",
-                    "Ce dossier ne contient que des fichiers cachés (Ctrl+H pour les afficher).",
-                ),
-                Location::Folder(_) => ("folder-symbolic", "Ce dossier est vide", ""),
+        let count = self.count();
+        let status = self.status.borrow().clone();
+        let trash = *self.location.borrow() == Location::Trash && !self.is_searching();
+        let mixed = self.is_searching() || !matches!(*self.location.borrow(), Location::Folder(_));
+        let (view, (icon, title, text)) = match &status {
+            Status::Loading if count == 0 => ("loading", ("", "", "")),
+            Status::Error(error) => {
+                ("error", ("error", "Impossible d'afficher ce dossier", error.as_str()))
             }
+            _ if count > 0 => ("list", ("", "", "")),
+            // Rien n'est encore lu : pas de « dossier vide » qui clignote.
+            _ if self.loading.get() => ("blank", ("", "", "")),
+            _ => ("empty", self.empty_text()),
         };
-        self.show_status(icon, title, text, None);
+        app::send(&json!({
+            "type": "page",
+            "id": self.id,
+            "visit": self.visit.get(),
+            "count": count,
+            "view": view,
+            "icon": icon,
+            "title": title,
+            "text": text,
+            "mixed": mixed,
+            "place": if trash { "Emplacement d'origine" } else { "Emplacement" },
+            "modified": if trash { "Supprimé" } else { "Modifié" },
+            "multiple": self.is_multiple(),
+        }));
     }
 
-    fn show_status(&self, icon: &str, title: &str, text: &str, action: Option<&gtk::Button>) {
-        self.status.set_icon_name(Some(icon));
-        self.status.set_title(title);
-        self.status.set_description(Some(&glib::markup_escape_text(text)));
-        self.status.set_child(action);
-        self.stack.set_visible_child_name("status");
+    pub fn publish_all(&self) {
+        self.publish();
+        self.publish_rows();
+        self.publish_marks();
     }
 }
 
@@ -672,6 +430,16 @@ pub fn zoom(step: i32) {
             step => zoom.saturating_add_signed(step.signum() as i8).min(MAX_ZOOM),
         };
     });
+}
+
+pub fn kind_name(entry: &Entry) -> String {
+    match entry.kind {
+        Kind::Directory => "Dossier".into(),
+        Kind::BrokenLink => "Lien cassé".into(),
+        Kind::Special => "Fichier spécial".into(),
+        Kind::Mountable => "Emplacement réseau".into(),
+        Kind::File => gio::content_type_get_description(&entry.content_type).into(),
+    }
 }
 
 fn compare(a: &Entry, b: &Entry, (by, descending, folders_first): Order) -> Ordering {

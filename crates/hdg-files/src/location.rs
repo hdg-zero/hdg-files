@@ -2,9 +2,7 @@
 
 use std::path::PathBuf;
 
-use gtk::gio;
-use gtk::glib;
-use gtk::prelude::*;
+use gio::prelude::*;
 use hdg_files_core::ops::{display_name, native_path};
 
 #[derive(Debug, Clone)]
@@ -94,9 +92,9 @@ impl Location {
 
     pub fn icon(&self) -> &'static str {
         match self {
-            Self::Trash => "user-trash-symbolic",
-            Self::Recent => "document-open-recent-symbolic",
-            Self::Starred => "starred-symbolic",
+            Self::Trash => "trash",
+            Self::Recent => "recent",
+            Self::Starred => "star",
             Self::Folder(file) => folder_icon(file),
         }
     }
@@ -106,15 +104,15 @@ impl Location {
     }
 }
 
-/// Dossiers personnels standard, avec leur nom français et leur icône.
+/// Dossiers personnels standard, avec leur nom français et leur pictogramme.
 pub const USER_DIRS: [(glib::UserDirectory, &str, &str); 7] = [
-    (glib::UserDirectory::Desktop, "Bureau", "user-desktop-symbolic"),
-    (glib::UserDirectory::Documents, "Documents", "folder-documents-symbolic"),
-    (glib::UserDirectory::Downloads, "Téléchargements", "folder-download-symbolic"),
-    (glib::UserDirectory::Music, "Musique", "folder-music-symbolic"),
-    (glib::UserDirectory::Pictures, "Images", "folder-pictures-symbolic"),
-    (glib::UserDirectory::Videos, "Vidéos", "folder-videos-symbolic"),
-    (glib::UserDirectory::Templates, "Modèles", "folder-templates-symbolic"),
+    (glib::UserDirectory::Desktop, "Bureau", "desktop"),
+    (glib::UserDirectory::Documents, "Documents", "documents"),
+    (glib::UserDirectory::Downloads, "Téléchargements", "downloads"),
+    (glib::UserDirectory::Music, "Musique", "music"),
+    (glib::UserDirectory::Pictures, "Images", "pictures"),
+    (glib::UserDirectory::Videos, "Vidéos", "videos"),
+    (glib::UserDirectory::Templates, "Modèles", "templates"),
 ];
 
 fn folder_title(file: &gio::File) -> String {
@@ -130,27 +128,23 @@ fn folder_title(file: &gio::File) -> String {
     }
 }
 
-/// Icône symbolique d'un dossier selon son rôle.
+/// Nom du pictogramme d'un dossier selon son rôle. L'interface en choisit le dessin.
 pub fn folder_icon(file: &gio::File) -> &'static str {
     let Some(path) = native_path(file) else {
-        return if file.uri() == "network:///" {
-            "network-workgroup-symbolic"
-        } else {
-            "folder-remote-symbolic"
-        };
+        return if file.uri() == "network:///" { "network" } else { "remote" };
     };
     let home = glib::home_dir();
     if path == home {
-        return "user-home-symbolic";
+        return "home";
     }
     if path.parent().is_none() {
-        return "drive-harddisk-symbolic";
+        return "disk";
     }
     USER_DIRS
         .iter()
         // Un dossier XDG désactivé pointe vers le dossier personnel.
         .find(|(dir, ..)| glib::user_special_dir(*dir).is_some_and(|p| p == path))
-        .map_or("folder-symbolic", |(_, _, icon)| icon)
+        .map_or("folder", |(_, _, icon)| icon)
 }
 
 #[cfg(test)]

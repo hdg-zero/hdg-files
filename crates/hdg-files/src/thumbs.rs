@@ -1,43 +1,48 @@
 //! Chargement des vignettes : quelques threads, le dernier demandé d'abord.
 //!
-//! En défilant vite, seules les cellules encore visibles comptent : la file est une pile, et une
-//! demande dont la cellule a disparu est abandonnée avant d'être traitée.
+//! En défilant vite, seules les lignes encore visibles comptent : la file est une pile, et une
+//! demande dont la ligne a disparu est abandonnée avant d'être traitée. L'interface reçoit
+//! l'adresse d'un fichier PNG écrit par ce programme, jamais l'image d'origine.
 
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gio::prelude::*;
 use hdg_files_core::config::{Config, Thumbnails};
 use hdg_files_core::ops::native_path;
 use hdg_files_core::thumbnail::{self, Size};
 use hdg_files_core::{Entry, Kind};
 
-use crate::item::FileItem;
+use crate::{app, bridge};
 
-/// Mémoire accordée aux vignettes. Les plus anciennes hors écran sont oubliées, et relues du cache
-/// au besoin.
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Vignette d'un élément.
+#[derive(Default)]
+pub enum Thumb {
+    #[default]
+    None,
+    Ready(Size, String),
+    Failed,
+}
 
 struct Request {
-    id: u64,
+    page: u64,
     path: PathBuf,
     uri: String,
     modified: i64,
     content_type: String,
     size: Size,
+    /// Dossier privé, pour ce que le cache commun ne peut pas recevoir.
+    spare: PathBuf,
 }
 
-type Reply = (u64, Size, Option<(u32, u32, Vec<u8>)>);
-
-/// Vignettes affichées, de la plus ancienne à la plus récente, avec leur poids en octets.
-#[derive(Default)]
-struct Shown {
-    items: VecDeque<(glib::WeakRef<FileItem>, usize)>,
-    bytes: usize,
+struct Reply {
+    page: u64,
+    uri: String,
+    modified: i64,
+    thumb: Thumb,
 }
 
 struct Queue {
@@ -45,13 +50,12 @@ struct Queue {
     ready: Condvar,
 }
 
-/// Éléments en attente de leur vignette, par numéro de demande.
-type Waiting = Rc<RefCell<Vec<(u64, glib::WeakRef<FileItem>)>>>;
+/// Demandes en cours : page et adresse.
+type Waiting = Rc<RefCell<HashSet<(u64, String)>>>;
 
 pub struct Loader {
     queue: Arc<Queue>,
     waiting: Waiting,
-    next: Cell<u64>,
 }
 
 impl Loader {
@@ -63,75 +67,70 @@ impl Loader {
             let (queue, sender) = (Arc::clone(&queue), sender.clone());
             std::thread::spawn(move || work(&queue, &sender));
         }
-
-        let waiting: Waiting = Rc::default();
+        let waiting = Waiting::default();
         let targets = Rc::clone(&waiting);
         glib::spawn_future_local(async move {
-            let mut shown = Shown::default();
-            while let Ok((id, size, image)) = receiver.recv().await {
-                let item = {
-                    let mut waiting = targets.borrow_mut();
-                    let Some(index) = waiting.iter().position(|(i, _)| *i == id) else { continue };
-                    waiting.swap_remove(index).1.upgrade()
-                };
-                let Some(item) = item else { continue };
-                let Some((width, height, data)) = image else {
-                    item.mark_thumbnail_failed();
-                    continue;
-                };
-                let bytes = data.len();
-                let texture = gdk::MemoryTexture::new(
-                    width as i32,
-                    height as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(data),
-                    width as usize * 4,
-                );
-                item.show_thumbnail(Some(texture.upcast()), Some(size));
-                shown.push(&item, bytes);
+            while let Ok(reply) = receiver.recv().await {
+                targets.borrow_mut().remove(&(reply.page, reply.uri.clone()));
+                let windows = app::state().windows();
+                if let Some(page) = windows.iter().find_map(|w| w.page_by_id(reply.page)) {
+                    page.set_thumb(&reply.uri, reply.modified, reply.thumb);
+                }
             }
         });
-        Self { queue, waiting, next: Cell::new(0) }
+        Self { queue, waiting }
     }
 
-    /// Demande la vignette de `item`, si son type et les préférences s'y prêtent.
-    pub fn request(&self, item: &FileItem, pixels: i32, config: &Config) {
+    /// Demande la vignette d'un élément, si son type et les préférences s'y prêtent.
+    pub fn request(
+        &self,
+        page: u64,
+        uri: &str,
+        entry: &Entry,
+        thumb: &Thumb,
+        pixels: i32,
+        config: &Config,
+    ) {
         let size = if pixels > 256 { Size::XLarge } else { Size::Large };
-        if item.thumbnail_failed() || item.thumbnail_size().is_some_and(|s| s >= size) {
+        match thumb {
+            Thumb::Failed => return,
+            Thumb::Ready(known, _) if *known >= size => return,
+            _ => {}
+        }
+        let Some(path) = wanted(entry, config) else { return };
+        let bridge = app::state().bridge.borrow().clone();
+        let Some(bridge) = bridge else { return };
+        if !self.waiting.borrow_mut().insert((page, uri.to_owned())) {
             return;
         }
-        let Some((path, uri, modified, content_type)) = item.with(|e| wanted(e, config)) else {
-            return;
-        };
-        let mut waiting = self.waiting.borrow_mut();
-        if waiting.iter().any(|(_, w)| w.upgrade().as_ref() == Some(item)) {
-            return;
-        }
-        let id = self.next.get();
-        self.next.set(id + 1);
-        waiting.push((id, item.downgrade()));
         let mut pending = self.queue.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.push(Request { id, path, uri, modified, content_type, size });
+        pending.push(Request {
+            page,
+            path,
+            uri: uri.to_owned(),
+            modified: entry.modified,
+            content_type: entry.content_type.clone(),
+            size,
+            spare: bridge.folder().join("vignettes"),
+        });
         self.queue.ready.notify_one();
     }
 
-    /// Abandonne une demande qui n'a pas encore commencé.
-    pub fn cancel(&self, item: &FileItem) {
+    /// Abandonne les demandes de `page` pas encore commencées et qui ne sont plus à l'écran.
+    pub fn keep(&self, page: u64, visible: &HashSet<String>) {
         let mut waiting = self.waiting.borrow_mut();
-        let Some(index) = waiting.iter().position(|(_, w)| w.upgrade().as_ref() == Some(item))
-        else {
-            return;
-        };
-        let id = waiting[index].0;
         let mut pending = self.queue.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(position) = pending.iter().position(|r| r.id == id) {
-            pending.remove(position);
-            waiting.swap_remove(index);
-        }
+        pending.retain(|request| {
+            let keep = request.page != page || visible.contains(&request.uri);
+            if !keep {
+                waiting.remove(&(page, request.uri.clone()));
+            }
+            keep
+        });
     }
 }
 
-fn wanted(entry: &Entry, config: &Config) -> Option<(PathBuf, String, i64, String)> {
+fn wanted(entry: &Entry, config: &Config) -> Option<PathBuf> {
     let allowed = match config.thumbnails {
         Thumbnails::Never => false,
         Thumbnails::Local => native_path(&entry.file).is_some(),
@@ -146,30 +145,7 @@ fn wanted(entry: &Entry, config: &Config) -> Option<(PathBuf, String, i64, Strin
         return None;
     }
     // Un emplacement distant est lu par son montage FUSE, s'il en a un.
-    let path = entry.file.path()?;
-    Some((path, entry.file.uri().into(), entry.modified, entry.content_type.clone()))
-}
-
-impl Shown {
-    fn push(&mut self, item: &FileItem, bytes: usize) {
-        self.items.push_back((item.downgrade(), bytes));
-        self.bytes += bytes;
-        for _ in 0..self.items.len() {
-            if self.bytes <= MAX_BYTES {
-                return;
-            }
-            let Some((weak, bytes)) = self.items.pop_front() else { return };
-            match weak.upgrade() {
-                Some(item) if item.is_bound() => {
-                    self.items.push_back((weak, bytes));
-                    continue;
-                }
-                Some(item) => item.show_thumbnail(None, None),
-                None => {}
-            }
-            self.bytes -= bytes;
-        }
-    }
+    entry.file.path()
 }
 
 fn work(queue: &Queue, sender: &async_channel::Sender<Reply>) {
@@ -187,9 +163,10 @@ fn work(queue: &Queue, sender: &async_channel::Sender<Reply>) {
             }
         };
         // Un décodeur peut paniquer sur un fichier corrompu : le thread doit survivre.
-        let image = std::panic::catch_unwind(|| {
-            thumbnail::load(
+        let file = std::panic::catch_unwind(|| {
+            thumbnail::file(
                 &cache,
+                &request.spare,
                 &request.path,
                 &request.uri,
                 request.modified,
@@ -197,11 +174,16 @@ fn work(queue: &Queue, sender: &async_channel::Sender<Reply>) {
                 request.size,
             )
         });
-        let reply = match image {
-            Ok(Ok(image)) => Some((image.width(), image.height(), image.into_raw())),
-            _ => None,
+        let thumb = match file {
+            // La date distingue deux versions de la même vignette, que l'interface garde en mémoire.
+            Ok(Ok(file)) => Thumb::Ready(
+                request.size,
+                format!("{}?{}", bridge::image_url(&file), request.modified),
+            ),
+            _ => Thumb::Failed,
         };
-        if sender.send_blocking((request.id, request.size, reply)).is_err() {
+        let (page, uri, modified) = (request.page, request.uri, request.modified);
+        if sender.send_blocking(Reply { page, uri, modified, thumb }).is_err() {
             return;
         }
     }

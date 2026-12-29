@@ -1,246 +1,21 @@
-//! Fil d'Ariane cliquable, qui devient une zone de saisie.
+//! Chemin affiché, découpé en dossiers, et complétion de la saisie.
 
-use std::rc::Rc;
-
-use adw::prelude::*;
-use gtk::{gio, glib, pango};
+use gio::prelude::*;
 use hdg_files_core::ops::native_path;
 
-use crate::host::{Host, HostRef};
 use crate::location::{self, Location};
 
 /// Nombre de dossiers affichés avant de replier le début du chemin.
 const MAX_SEGMENTS: usize = 12;
 
-pub struct PathBar {
-    pub widget: gtk::Stack,
-    scroll: gtk::ScrolledWindow,
-    entry: gtk::Entry,
-    host: HostRef,
-}
-
-impl PathBar {
-    pub fn new() -> Rc<Self> {
-        let scroll = gtk::ScrolledWindow::builder()
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .hscrollbar_policy(gtk::PolicyType::External)
-            .propagate_natural_height(true)
-            .hexpand(true)
-            .css_classes(["pathbar"])
-            .build();
-        let entry = gtk::Entry::builder()
-            .hexpand(true)
-            // Largeur naturelle : c'est elle qui étire la barre dans l'en-tête.
-            .width_chars(6)
-            .max_width_chars(88)
-            .input_purpose(gtk::InputPurpose::Url)
-            .input_hints(gtk::InputHints::NO_SPELLCHECK | gtk::InputHints::NO_EMOJI)
-            .placeholder_text("Chemin ou adresse")
-            .tooltip_text("Tab complète le nom du dossier")
-            .build();
-        let widget = gtk::Stack::builder()
-            .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(100)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .build();
-        widget.add_named(&scroll, Some("path"));
-        widget.add_named(&entry, Some("entry"));
-
-        let bar = Rc::new(Self { widget, scroll, entry, host: HostRef::default() });
-        bar.connect();
-        bar
-    }
-
-    pub fn set_host(&self, host: &Rc<dyn Host>) {
-        self.host.set(host);
-    }
-
-    fn connect(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.entry.connect_activate(glib::clone!(
-            #[strong]
-            weak,
-            move |entry| {
-                let Some(bar) = weak.upgrade() else { return };
-                let text = entry.text();
-                bar.close_entry();
-                if let Some(host) = bar.host.get().filter(|_| !text.trim().is_empty()) {
-                    let cwd = host
-                        .page()
-                        .and_then(|p| p.location().path())
-                        .unwrap_or_else(glib::home_dir);
-                    host.navigate(Location::parse(&text, &cwd));
-                }
-            }
-        ));
-
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(glib::clone!(
-            #[strong]
-            weak,
-            move |_, key, _, modifiers| {
-                let Some(bar) = weak.upgrade() else { return glib::Propagation::Proceed };
-                match key {
-                    gtk::gdk::Key::Escape => bar.close_entry(),
-                    gtk::gdk::Key::Tab if modifiers.is_empty() => bar.complete(),
-                    _ => return glib::Propagation::Proceed,
-                }
-                glib::Propagation::Stop
-            }
-        ));
-        self.entry.add_controller(keys);
-
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(glib::clone!(
-            #[strong]
-            weak,
-            move |_| {
-                // Perdre le focus parce que la fenêtre passe à l'arrière-plan n'annule pas.
-                if let Some(bar) = weak.upgrade()
-                    && bar.host.get().is_some_and(|h| h.toplevel().is_active())
-                {
-                    bar.widget.set_visible_child_name("path");
-                }
-            }
-        ));
-        self.entry.add_controller(focus);
-
-        // Un clic sur l'espace libre ouvre la saisie.
-        let click = gtk::GestureClick::new();
-        click.connect_released(move |gesture, _, x, y| {
-            let Some(bar) = weak.upgrade() else { return };
-            let picked = gesture.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
-            let on_button = picked.is_some_and(|w| {
-                w.is::<gtk::Button>() || w.ancestor(gtk::Button::static_type()).is_some()
-            });
-            if !on_button {
-                bar.edit();
-            }
-        });
-        self.scroll.add_controller(click);
-    }
-
-    pub fn show(&self, location: &Location) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let segments = segments(location);
-        let last = segments.len().saturating_sub(1);
-        for (index, segment) in segments.iter().enumerate() {
-            if index > 0 {
-                let slash =
-                    gtk::Label::builder().label("/").css_classes(["separator-label"]).build();
-                row.append(&slash);
-            }
-            row.append(&self.button(segment, index == last));
-        }
-        self.scroll.set_child(Some(&row));
-        self.entry.set_text(&location.text());
-        self.close_entry();
-
-        // Le dossier courant est à droite : c'est lui qui doit rester visible.
-        let adjustment = self.scroll.hadjustment();
-        glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper()));
-    }
-
-    fn button(&self, segment: &Segment, current: bool) -> gtk::Button {
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        if let Some(icon) = segment.icon {
-            content.append(&gtk::Image::from_icon_name(icon));
-        }
-        let label = gtk::Label::builder()
-            .label(&segment.title)
-            .ellipsize(pango::EllipsizeMode::Middle)
-            // Une largeur minimale lisible : au-delà, la barre défile au lieu de tout abréger.
-            .width_chars(segment.title.chars().count().min(12) as i32)
-            .max_width_chars(28)
-            .build();
-        content.append(&label);
-        let button = gtk::Button::builder()
-            .child(&content)
-            .has_frame(false)
-            .focus_on_click(false)
-            .tooltip_text(segment.location.text())
-            .build();
-        if current {
-            button.add_css_class("current");
-        }
-        let (host, target) = (self.host.clone(), segment.location.clone());
-        button.connect_clicked(glib::clone!(
-            #[strong]
-            host,
-            #[strong]
-            target,
-            move |_| {
-                let Some(host) = host.get() else { return };
-                if current {
-                    host.path_bar().edit();
-                } else {
-                    host.navigate(target.clone());
-                }
-            }
-        ));
-        if let Some(folder) = target.folder() {
-            crate::page::accept_drops(&button, folder.clone(), host);
-        }
-        button
-    }
-
-    /// Passe en saisie, le chemin entier sélectionné.
-    pub fn edit(&self) {
-        self.widget.set_visible_child_name("entry");
-        self.entry.grab_focus();
-        self.entry.select_region(0, -1);
-    }
-
-    /// Passe en saisie avec un texte de départ, par exemple `/` ou `~`.
-    pub fn edit_with(&self, text: &str) {
-        self.edit();
-        self.entry.set_text(text);
-        self.entry.set_position(-1);
-    }
-
-    fn close_entry(&self) {
-        let had_focus = self.widget.visible_child_name().as_deref() == Some("entry");
-        self.widget.set_visible_child_name("path");
-        if had_focus && let Some(page) = self.host.get().and_then(|h| h.page()) {
-            page.focus();
-        }
-    }
-
-    /// Complète le dernier nom avec les dossiers existants, comme un shell.
-    fn complete(self: &Rc<Self>) {
-        let text = self.entry.text().to_string();
-        let cwd = self
-            .host
-            .get()
-            .and_then(|h| h.page())
-            .and_then(|p| p.location().path())
-            .unwrap_or_else(glib::home_dir);
-        let bar = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let typed = text.clone();
-            // Lecture hors du thread principal : le dossier peut être sur un disque endormi.
-            let completed = gio::spawn_blocking(move || complete_path(&typed, &cwd)).await;
-            let Some(bar) = bar.upgrade() else { return };
-            if let Ok(Some(completed)) = completed
-                && bar.entry.text() == text
-            {
-                bar.entry.set_text(&completed);
-            }
-            bar.entry.set_position(-1);
-        });
-    }
-}
-
-struct Segment {
-    title: String,
-    icon: Option<&'static str>,
-    location: Location,
+pub struct Segment {
+    pub title: String,
+    pub icon: Option<&'static str>,
+    pub location: Location,
 }
 
 /// Le chemin commence au dossier personnel s'il en fait partie, sinon à la racine.
-fn segments(location: &Location) -> Vec<Segment> {
+pub fn segments(location: &Location) -> Vec<Segment> {
     let mut segments = Vec::new();
     let mut next = location.folder().cloned();
     if next.is_none() {
@@ -269,7 +44,7 @@ fn segments(location: &Location) -> Vec<Segment> {
     segments
 }
 
-fn complete_path(text: &str, cwd: &std::path::Path) -> Option<String> {
+pub fn complete(text: &str, cwd: &std::path::Path) -> Option<String> {
     let (dir_text, prefix) =
         text.rsplit_once('/').map_or(("", text), |(d, p)| (&text[..=d.len()], p));
     let dir = Location::parse(if dir_text.is_empty() { "." } else { dir_text }, cwd).path()?;
@@ -310,7 +85,7 @@ mod tests {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         let base = root.to_string_lossy().into_owned();
-        let complete = |t: &str| complete_path(t, &root);
+        let complete = |t: &str| super::complete(t, &root);
         assert_eq!(complete(&format!("{base}/im")).unwrap(), format!("{base}/Images/"));
         assert_eq!(complete("D").unwrap(), "Do");
         assert_eq!(complete("Do"), None);
