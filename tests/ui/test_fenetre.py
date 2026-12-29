@@ -306,6 +306,66 @@ def test_double_clic_extrait(desk):
     until(lambda: "lot" not in names(folder), what="extraction annulée")
 
 
+def pdf(pages):
+    """PDF sans police : un aplat de couleur par page."""
+    objects = [b"<</Type/Catalog/Pages 2 0 R>>"]
+    kids = " ".join(f"{3 + 2 * i} 0 R" for i in range(len(pages)))
+    objects.append(f"<</Type/Pages/Count {len(pages)}/Kids[{kids}]>>".encode())
+    for i, (width, height, color) in enumerate(pages):
+        objects.append(f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 {width} {height}]/Contents {4 + 2 * i} 0 R>>".encode())
+        content = f"{color} rg 0 0 {width} {height} re f".encode()
+        objects.append(b"<</Length %d>>stream\n%s\nendstream" % (len(content), content))
+    data, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj%s endobj\n" % (number, body)
+    table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    end = b"trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, len(data))
+    return data + b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + table + end
+
+
+def color(desk):
+    """Couleur au milieu de la fenêtre."""
+    return tuple(subprocess.check_output(["grim", "-t", "ppm", "-g", "500,400 1x1", "-"], env=desk.env)[-3:])
+
+
+def test_apercu_pdf(desk):
+    folder = desk.home / "essai"
+    folder.mkdir()
+    (folder / "a.pdf").write_bytes(pdf([(600, 800, "1 0 0"), (800, 600, "0 1 0"), *[(600, 800, "0 0 1")] * 300]))
+    (folder / "b.pdf").write_bytes(pdf([(600, 800, "1 1 0")]))
+    (folder / "c.pdf").write_text("pas un PDF")
+    desk.open(folder, title="essai")
+    # Les pages arrivent d'un autre processus.
+
+    def see(wanted, name):
+        until(lambda: color(desk) == wanted, what=f"couleur {wanted}")
+        desk.shot(name)
+
+    desk.key("Home", "space")
+    see((255, 0, 0), "pdf")
+    desk.key("End")
+    see((0, 0, 255), "pdf-fin")
+    desk.key("Home")
+    see((255, 0, 0), "pdf-debut")
+    for _ in range(2):
+        desk.key("Next")
+    see((0, 255, 0), "pdf-page")
+    desk.resize(700, 680)
+    time.sleep(0.5)
+    desk.shot("pdf-etroit")
+    desk.resize(1000, 680)
+    desk.key("Right")
+    see((255, 255, 0), "pdf-voisin")
+    desk.key("Right", pause=0.6)
+    desk.shot("pdf-illisible")
+    # Rien ne reste quand l'aperçu se ferme : ni image, ni lecteur.
+    desk.key("space", pause=0.5)
+    left = lambda: list((desk.folder / "run").glob("hdg-files-*/page-*"))
+    until(lambda: not left(), what="images effacées")
+    assert "--pdf-worker" not in subprocess.check_output(["ps", "-o", "args", "--ppid", str(desk.window.pid)], text=True)
+
+
 def test_depot_sur_un_autre_volume(desk):
     """Déposer déplace, même vers un autre volume ; Ctrl copie."""
     folder = fill(desk)

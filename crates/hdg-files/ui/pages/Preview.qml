@@ -5,12 +5,16 @@ import "../components"
 import "../services"
 import "../theme"
 
-// Aperçu rapide : image, texte ou fiche. Les flèches passent à l'élément voisin.
+// Aperçu rapide : image, PDF, texte ou fiche. Les flèches passent à l'élément voisin ; dans un PDF,
+// haut et bas le font défiler.
 FocusScope {
     id: root
 
     readonly property var info: Bridge.preview
-    readonly property bool large: info.kind === "image" || info.kind === "text"
+    readonly property bool large: info.kind === "image" || info.kind === "text" || paged
+    readonly property bool paged: info.kind === "pdf"
+    // Contenu qui défile, s'il y en a un.
+    readonly property var scroller: paged ? pdf.item : text.item
 
     enabled: visible
     onVisibleChanged: visible && forceActiveFocus()
@@ -21,17 +25,27 @@ FocusScope {
         case Qt.Key_Space:
             Bridge.request("preview-close");
             break;
-        case Qt.Key_Left:
         case Qt.Key_Up:
+        case Qt.Key_Down:
+            if (paged) {
+                pdf.item?.scroll(event.key === Qt.Key_Down ? 0.15 : -0.15);
+            } else {
+                Bridge.request("preview-step", { by: event.key === Qt.Key_Down ? 1 : -1 });
+            }
+            break;
+        case Qt.Key_Left:
             Bridge.request("preview-step", { by: -1 });
             break;
         case Qt.Key_Right:
-        case Qt.Key_Down:
             Bridge.request("preview-step", { by: 1 });
             break;
         case Qt.Key_PageUp:
         case Qt.Key_PageDown:
-            text.item?.scroll(event.key === Qt.Key_PageDown ? 1 : -1);
+            scroller?.scroll(event.key === Qt.Key_PageDown ? 0.9 : -0.9);
+            break;
+        case Qt.Key_Home:
+        case Qt.Key_End:
+            pdf.item?.goTo(event.key === Qt.Key_End);
             break;
         case Qt.Key_Return:
         case Qt.Key_Enter:
@@ -55,8 +69,8 @@ FocusScope {
     }
     Rectangle {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 24, root.large ? 1100 : 420)
-        height: Math.min(parent.height - 24, root.large ? 800 : 320)
+        width: Math.min(parent.width - 24, root.paged ? 980 : root.large ? 1100 : 420)
+        height: Math.min(parent.height - 24, root.paged ? 1600 : root.large ? 800 : 320)
         radius: Theme.radiusModal
         color: Theme.panel
         border.color: Theme.lineStrong
@@ -79,7 +93,7 @@ FocusScope {
             width: parent.width - 36 - buttons.width
             secondary: true
             font.pixelSize: Theme.fontSizeSmall
-            text: root.info.detail ?? ""
+            text: (root.info.detail ?? "") + (root.paged && pdf.item ? qsTr(", page %1 sur %2").arg(pdf.item.current).arg(root.info.pages.length) : "")
         }
         Row {
             id: buttons
@@ -129,7 +143,7 @@ FocusScope {
                     ScrollBar.vertical: Bar {}
 
                     function scroll(pages) {
-                        contentY = Math.max(0, Math.min(contentHeight - height, contentY + pages * height * 0.9));
+                        contentY = Math.max(0, Math.min(contentHeight - height, contentY + pages * height));
                     }
 
                     TextEdit {
@@ -150,6 +164,15 @@ FocusScope {
                     }
                 }
             }
+            Loader {
+                id: pdf
+                anchors.fill: parent
+                active: root.paged
+                sourceComponent: PdfPages {
+                    turn: root.info.turn ?? 0
+                    ratios: root.info.pages ?? []
+                }
+            }
             Column {
                 anchors.centerIn: parent
                 visible: root.info.kind === "card"
@@ -164,6 +187,11 @@ FocusScope {
                     anchors.horizontalCenter: parent.horizontalCenter
                     secondary: true
                     text: root.info.modified ?? ""
+                }
+                UiText {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: !!root.info.content
+                    text: root.info.content ?? ""
                 }
             }
         }

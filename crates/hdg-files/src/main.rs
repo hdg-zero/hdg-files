@@ -68,6 +68,16 @@ pub struct Args {
 }
 
 fn main() -> glib::ExitCode {
+    // Lecteur de PDF, lancé par ce même programme : avant tout le reste, qui ne le concerne pas.
+    let mut words = std::env::args_os().skip(1);
+    if words.next().is_some_and(|word| word == hdg_files_core::pdf::WORKER)
+        && let Some(path) = words.next()
+    {
+        return match hdg_files_core::pdf::serve(path.as_ref()) {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(_) => glib::ExitCode::FAILURE,
+        };
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("HDG_FILES_LOG")

@@ -259,6 +259,7 @@ pub fn handle(request: Request) {
             with(window(id), |w| drops::receive(w, place, ctrl));
         }
         Request::PreviewStep { by } => preview::step(by),
+        Request::PreviewPage { turn, page, width } => preview::page(turn, page, width),
         Request::PreviewClose => preview::close(),
         Request::PreviewOpen => preview::open_shown(),
         Request::PickerName { window: id, text } => {

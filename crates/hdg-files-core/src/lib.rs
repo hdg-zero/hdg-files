@@ -21,6 +21,7 @@ pub mod fsutil;
 pub mod listing;
 pub mod names;
 pub mod ops;
+pub mod pdf;
 pub mod portals_conf;
 pub mod probe;
 pub mod search;

@@ -182,6 +182,12 @@ pub enum Request {
     PreviewStep {
         by: i32,
     },
+    /// Page d'un PDF affichée à l'écran, pour une largeur en pixels.
+    PreviewPage {
+        turn: u64,
+        page: usize,
+        width: u32,
+    },
     PreviewClose,
     PreviewOpen,
 

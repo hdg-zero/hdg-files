@@ -9,6 +9,7 @@ JobsPanel 1.0 JobsPanel.qml
 ListHeader 1.0 ListHeader.qml
 ListItem 1.0 ListItem.qml
 PathBar 1.0 PathBar.qml
+PdfPages 1.0 PdfPages.qml
 PickerBar 1.0 PickerBar.qml
 Pointer 1.0 Pointer.qml
 Preview 1.0 Preview.qml

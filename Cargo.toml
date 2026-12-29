@@ -14,6 +14,7 @@ async-channel = "2.5"
 clap = { version = "4.6", features = ["derive"] }
 gio = { version = "0.22", features = ["v2_80"] }
 glib = { version = "0.22", features = ["v2_80"] }
+hayro = "0.10"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 md-5 = "0.11"
