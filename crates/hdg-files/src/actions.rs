@@ -1,50 +1,114 @@
 //! Actions et raccourcis clavier. [`SHORTCUTS`] est la seule source de l'aide affichée.
+//!
+//! L'interface ne connaît que des noms : elle les prend dans les tables qu'on lui envoie, et
+//! seules les actions de la table de la fenêtre peuvent être lancées.
 
 use std::rc::Rc;
 
-use adw::prelude::*;
-use gtk::{gio, glib};
-use hdg_files_core::config::{Config, SortBy, View};
+use gio::prelude::*;
+use hdg_files_core::config::{SortBy, View};
 use hdg_files_core::ops::{self, Mode, native_path};
 use hdg_files_core::{Entry, trash};
+use serde_json::json;
 
 use crate::clipboard::{self, Content};
-use crate::host::Host;
 use crate::location::Location;
 use crate::page::{self, Page};
+use crate::portal::Picker;
 use crate::window::Window;
 use crate::{app, dialogs, jobs, launch, preview, properties};
 
-/// Raccourcis de la fenêtre : `(touches, action)`. Ceux de la vue sont dans `page/input.rs`.
-const ACCELS: [(&str, &[&str]); 28] = [
-    ("app.new-window", &["<Control>n"]),
-    ("app.quit", &["<Control>q"]),
-    ("app.show-hidden", &["<Control>h"]),
-    ("win.new-tab", &["<Control>t"]),
-    ("win.close-tab", &["<Control>w"]),
-    ("win.reopen-tab", &["<Control><Shift>t"]),
-    ("win.next-tab", &["<Control>Page_Down", "<Control>Tab"]),
-    ("win.previous-tab", &["<Control>Page_Up", "<Control><Shift>Tab"]),
-    ("win.go-back", &["<Alt>Left"]),
-    ("win.go-forward", &["<Alt>Right"]),
-    ("win.go-up", &["<Alt>Up"]),
-    ("win.open", &["<Alt>Down"]),
-    ("win.go-home", &["<Alt>Home"]),
-    ("win.edit-location", &["<Control>l", "F6"]),
-    ("win.search", &["<Control>f", "F3"]),
-    ("win.reload", &["F5", "<Control>r"]),
-    ("win.view-list", &["<Control>1", "<Control>ampersand"]),
-    ("win.view-grid", &["<Control>2", "<Control>eacute"]),
-    ("win.zoom-in", &["<Control>plus", "<Control>equal", "<Control>KP_Add"]),
-    ("win.zoom-out", &["<Control>minus", "<Control>KP_Subtract"]),
-    ("win.zoom-reset", &["<Control>0", "<Control>agrave", "<Control>KP_0"]),
-    ("win.toggle-sidebar", &["F9"]),
-    ("win.new-folder", &["<Control><Shift>n"]),
-    ("win.bookmark-here", &["<Control>d"]),
-    ("win.terminal-here", &["F4"]),
-    ("win.preferences", &["<Control>comma"]),
-    ("win.shortcuts", &["<Control>question", "F1"]),
-    ("win.close", &["<Control><Shift>w"]),
+type Table = [(&'static str, &'static [&'static str])];
+
+/// Raccourcis de la fenêtre, notés comme les attend Qt. Les touches `&`, `É` et `À` sont celles
+/// des chiffres 1, 2 et 0 sur un clavier français.
+const WINDOW_KEYS: &Table = &[
+    ("new-window", &["Ctrl+N"]),
+    ("quit", &["Ctrl+Q"]),
+    ("show-hidden", &["Ctrl+H"]),
+    ("new-tab", &["Ctrl+T"]),
+    ("close-tab", &["Ctrl+W"]),
+    ("reopen-tab", &["Ctrl+Shift+T"]),
+    ("next-tab", &["Ctrl+PgDown", "Ctrl+Tab"]),
+    ("previous-tab", &["Ctrl+PgUp", "Ctrl+Shift+Tab", "Ctrl+Shift+Backtab"]),
+    ("go-back", &["Alt+Left"]),
+    ("go-forward", &["Alt+Right"]),
+    ("go-up", &["Alt+Up"]),
+    ("open", &["Alt+Down"]),
+    ("go-home", &["Alt+Home"]),
+    ("edit-location", &["Ctrl+L", "F6"]),
+    ("search", &["Ctrl+F", "F3"]),
+    ("reload", &["F5", "Ctrl+R"]),
+    ("view-list", &["Ctrl+1", "Ctrl+&"]),
+    ("view-grid", &["Ctrl+2", "Ctrl+É"]),
+    ("zoom-in", &["Ctrl++", "Ctrl+="]),
+    ("zoom-out", &["Ctrl+-"]),
+    ("zoom-reset", &["Ctrl+0", "Ctrl+À"]),
+    ("toggle-sidebar", &["F9"]),
+    ("new-folder", &["Ctrl+Shift+N"]),
+    ("bookmark-here", &["Ctrl+D"]),
+    ("terminal-here", &["F4"]),
+    ("preferences", &["Ctrl+,"]),
+    ("shortcuts", &["Ctrl+?", "F1"]),
+    ("close", &["Ctrl+Shift+W"]),
+    ("tab-1", &["Alt+1", "Alt+&"]),
+    ("tab-2", &["Alt+2", "Alt+É"]),
+    ("tab-3", &["Alt+3", "Alt+\""]),
+    ("tab-4", &["Alt+4", "Alt+'"]),
+    ("tab-5", &["Alt+5", "Alt+("]),
+    ("tab-6", &["Alt+6", "Alt+-"]),
+    ("tab-7", &["Alt+7", "Alt+È"]),
+    ("tab-8", &["Alt+8", "Alt+_"]),
+    ("tab-9", &["Alt+9", "Alt+Ç"]),
+];
+
+/// Raccourcis de la vue : ils laissent les champs de texte utiliser les mêmes touches.
+const VIEW_KEYS: &Table = &[
+    ("copy", &["Ctrl+C"]),
+    ("cut", &["Ctrl+X"]),
+    ("paste", &["Ctrl+V"]),
+    ("link", &["Ctrl+M"]),
+    ("select-all", &["Ctrl+A"]),
+    ("invert-selection", &["Ctrl+Shift+I"]),
+    ("toggle-item", &["Ctrl+Space"]),
+    ("undo", &["Ctrl+Z"]),
+    ("redo", &["Ctrl+Shift+Z"]),
+    ("trash", &["Del"]),
+    ("delete", &["Shift+Del"]),
+    ("rename", &["F2"]),
+    ("preview", &["Space"]),
+    ("go-up", &["Backspace"]),
+    ("properties", &["Alt+Return"]),
+    ("open-tab", &["Ctrl+Return"]),
+    ("open", &["Return"]),
+];
+
+const PICKER_WINDOW_KEYS: &Table = &[
+    ("show-hidden", &["Ctrl+H"]),
+    ("accept", &["Ctrl+Return"]),
+    ("go-back", &["Alt+Left"]),
+    ("go-forward", &["Alt+Right"]),
+    ("go-up", &["Alt+Up"]),
+    ("open", &["Alt+Down"]),
+    ("go-home", &["Alt+Home"]),
+    ("edit-location", &["Ctrl+L", "F6"]),
+    ("search", &["Ctrl+F", "F3"]),
+    ("reload", &["F5", "Ctrl+R"]),
+    ("view-list", &["Ctrl+1", "Ctrl+&"]),
+    ("view-grid", &["Ctrl+2", "Ctrl+É"]),
+    ("zoom-in", &["Ctrl++", "Ctrl+="]),
+    ("zoom-out", &["Ctrl+-"]),
+    ("toggle-sidebar", &["F9"]),
+    ("new-folder", &["Ctrl+Shift+N"]),
+];
+
+/// Les mêmes pour la vue du sélecteur, où aucune touche ne modifie de fichier.
+const PICKER_VIEW_KEYS: &Table = &[
+    ("select-all", &["Ctrl+A"]),
+    ("invert-selection", &["Ctrl+Shift+I"]),
+    ("toggle-item", &["Ctrl+Space"]),
+    ("go-up", &["Backspace"]),
+    ("open", &["Return"]),
 ];
 
 /// Aide affichée, par groupe : `(touches, effet)`.
@@ -101,58 +165,37 @@ pub const SHORTCUTS: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
-/// Actions communes à toutes les fenêtres.
-pub fn setup(app: &adw::Application) {
-    let simple = |name: &str, run: fn()| {
-        let action = gio::SimpleAction::new(name, None);
-        action.connect_activate(move |_, _| run());
-        app.add_action(&action);
+/// Raccourcis envoyés à l'interface, pour le gestionnaire et pour le sélecteur.
+pub fn keys() -> serde_json::Value {
+    let table = |keys: &Table| -> serde_json::Value {
+        let entry = |(name, keys): &(&str, &[&str])| ((*name).to_owned(), json!(keys));
+        keys.iter().map(entry).collect::<serde_json::Map<_, _>>().into()
     };
-    simple("new-window", || {
-        let here = app::state().active_window().and_then(|w| w.page()).map(|p| p.location());
-        Window::open(here.unwrap_or_else(Location::home), &[]);
-    });
-    simple("quit", || app::state().app.iter().for_each(|app| app.quit()));
-    setup_display(app.upcast_ref());
-
-    for (action, keys) in ACCELS {
-        app.set_accels_for_action(action, keys);
-    }
-    for index in 1..=9 {
-        app.set_accels_for_action(&format!("win.tab({})", index - 1), &[&format!("<Alt>{index}")]);
-    }
+    json!({
+        "window": table(WINDOW_KEYS),
+        "view": table(VIEW_KEYS),
+        "pickerWindow": table(PICKER_WINDOW_KEYS),
+        "pickerView": table(PICKER_VIEW_KEYS),
+    })
 }
 
-/// Tri et fichiers cachés, communs au gestionnaire et au sélecteur.
-pub fn setup_display(actions: &gio::ActionMap) {
-    toggle(actions, "show-hidden", |c| c.show_hidden, |c, on| c.show_hidden = on);
-    toggle(actions, "sort-descending", |c| c.sort_descending, |c, on| c.sort_descending = on);
-    toggle(actions, "folders-first", |c| c.folders_first, |c, on| c.folders_first = on);
-
-    let current = sort_name(app::state().config.borrow().sort_by);
-    let sort = gio::SimpleAction::new_stateful(
-        "sort-by",
-        Some(glib::VariantTy::STRING),
-        &current.to_variant(),
-    );
-    sort.connect_activate(|action, value| {
-        let Some(value) = value else { return };
-        let by = [SortBy::Name, SortBy::Modified, SortBy::Size, SortBy::Type]
-            .into_iter()
-            .find(|by| Some(sort_name(*by)) == value.str());
-        if let Some(by) = by {
-            action.set_state(value);
-            app::state().update_config(|c| {
-                c.sort_by = by;
-                // Le plus récent ou le plus gros d'abord : c'est ce que l'on cherche.
-                c.sort_descending = matches!(by, SortBy::Modified | SortBy::Size);
-            });
-        }
-    });
-    actions.add_action(&sort);
+/// Touche affichée à droite d'une entrée de menu.
+pub fn key_of(action: &str) -> Option<String> {
+    let known = VIEW_KEYS.iter().chain(WINDOW_KEYS).find(|(name, _)| *name == action)?;
+    let names = [
+        ("Shift", "Maj"),
+        ("Return", "Entrée"),
+        ("Del", "Suppr"),
+        ("Space", "Espace"),
+        ("Backspace", "Retour arrière"),
+    ];
+    let french = |key: &str| {
+        names.iter().find(|(name, _)| *name == key).map_or(key.to_owned(), |(_, n)| (*n).into())
+    };
+    Some(known.1[0].split('+').map(french).collect::<Vec<_>>().join("+"))
 }
 
-fn sort_name(by: SortBy) -> &'static str {
+pub fn sort_name(by: SortBy) -> &'static str {
     match by {
         SortBy::Name => "name",
         SortBy::Modified => "modified",
@@ -161,38 +204,62 @@ fn sort_name(by: SortBy) -> &'static str {
     }
 }
 
-fn toggle(
-    actions: &gio::ActionMap,
-    name: &str,
-    get: fn(&Config) -> bool,
-    set: fn(&mut Config, bool),
-) {
-    let initial = get(&app::state().config.borrow());
-    let action = gio::SimpleAction::new_stateful(name, None, &initial.to_variant());
-    action.connect_activate(move |_, _| app::state().update_config(|c| set(c, !get(c))));
-    actions.add_action(&action);
+const SORTS: [SortBy; 4] = [SortBy::Name, SortBy::Modified, SortBy::Size, SortBy::Type];
+
+/// Choix d'un critère de tri dans le menu.
+fn sort_by(name: &str) {
+    if let Some(by) = SORTS.into_iter().find(|by| sort_name(*by) == name) {
+        app::state().update_config(|c| {
+            c.sort_by = by;
+            // Le plus récent ou le plus gros d'abord : c'est ce que l'on cherche.
+            c.sort_descending = matches!(by, SortBy::Modified | SortBy::Size);
+        });
+    }
 }
 
-/// Remet l'état des menus en accord avec les préférences, modifiables ailleurs.
-pub fn sync_states() {
-    let state = app::state();
-    let config = state.config.borrow().clone();
-    let set = |name: &str, value: glib::Variant| {
-        if let Some(action) = state.actions.lookup_action(name).and_downcast::<gio::SimpleAction>()
-            && action.state().as_ref() != Some(&value)
-        {
-            action.set_state(&value);
-        }
-    };
-    set("show-hidden", config.show_hidden.to_variant());
-    set("sort-descending", config.sort_descending.to_variant());
-    set("folders-first", config.folders_first.to_variant());
-    set("sort-by", sort_name(config.sort_by).to_variant());
+/// Clic sur l'en-tête d'une colonne : trie, ou inverse le tri.
+pub fn sort_by_column(name: &str) {
+    if sort_name(app::state().config.borrow().sort_by) == name {
+        app::state().update_config(|c| c.sort_descending = !c.sort_descending);
+    } else {
+        sort_by(name);
+    }
 }
 
 type Handler = fn(&Rc<Window>, &Rc<Page>);
+type PickerHandler = fn(&Rc<Picker>, &Rc<Window>, &Rc<Page>);
 
-const HANDLERS: [(&str, Handler); 60] = [
+/// Navigation, commune au gestionnaire et au sélecteur.
+const SHARED: &[(&str, Handler)] = &[
+    ("go-back", |_, p| p.go_back()),
+    ("go-forward", |_, p| p.go_forward()),
+    ("go-up", |_, p| p.go_up()),
+    ("go-home", |w, _| w.go(Location::home())),
+    ("edit-location", |w, _| w.focus("path", None)),
+    ("search", |w, _| w.toggle_search()),
+    ("reload", |_, p| p.reload()),
+    ("toggle-sidebar", |w, _| w.toggle_sidebar()),
+    // Sans effet quand le sélecteur n'attend qu'un fichier.
+    ("select-all", |_, p| p.select_all()),
+    ("invert-selection", |_, p| p.invert_selection()),
+    ("toggle-item", |_, p| p.toggle_cursor()),
+    // Entrée dans le champ de recherche.
+    ("browse-results", |w, p| {
+        p.select_first();
+        w.focus("view", None);
+    }),
+];
+
+/// Ce que le sélecteur ajoute. Aucune de ces actions ne supprime, ne déplace ni ne renomme.
+const PICKER_HANDLERS: &[(&str, PickerHandler)] = &[
+    ("accept", |k, w, p| k.accept(w, p)),
+    ("cancel", |k, _, _| k.cancel()),
+    ("open", |k, w, p| k.activate(w, p)),
+    ("new-folder", |k, w, p| k.new_folder(w, p)),
+];
+
+/// Actions du gestionnaire de fichiers.
+const HANDLERS: &[(&str, Handler)] = &[
     ("open", |w, p| open(w, p, OpenIn::Here)),
     ("open-tab", |w, p| open(w, p, OpenIn::Tab)),
     ("open-window", |w, p| open(w, p, OpenIn::Window)),
@@ -206,7 +273,7 @@ const HANDLERS: [(&str, Handler); 60] = [
             && let Some(parent) = file.parent()
         {
             p.go_and_select(Location::Folder(parent), vec![file.clone()]);
-            w.widget.present();
+            w.present();
         }
     }),
     ("terminal", |w, p| {
@@ -234,12 +301,10 @@ const HANDLERS: [(&str, Handler); 60] = [
     ("cut", |w, p| to_clipboard(w, p, true)),
     ("copy-path", |w, p| {
         let files = p.selected_files();
-        clipboard::set_text(&clipboard::paths_text(&files));
-        w.toast(if files.len() > 1 { "Chemins copiés" } else { "Chemin copié" });
+        copy_text(w, &clipboard::paths_text(&files), files.len());
     }),
     ("copy-path-here", |w, p| {
-        clipboard::set_text(&p.location().text());
-        w.toast("Chemin copié");
+        copy_text(w, &p.location().text(), 1);
     }),
     ("paste", |w, p| {
         if let Some(dest) = p.location().folder() {
@@ -317,114 +382,132 @@ const HANDLERS: [(&str, Handler); 60] = [
     ("properties", |w, p| {
         let files = p.selected_files();
         if !files.is_empty() {
-            properties::show(&w.widget, files);
+            properties::show(w, files);
         }
     }),
     ("properties-here", |w, p| {
         if let Some(folder) = p.location().folder() {
-            properties::show(&w.widget, vec![folder.clone()]);
+            properties::show(w, vec![folder.clone()]);
         }
     }),
-    ("select-all", |_, p| p.select_all()),
-    ("invert-selection", |_, p| p.invert_selection()),
     ("undo", |w, _| jobs::undo(w)),
     ("redo", |w, _| jobs::redo(w)),
-    ("go-back", |_, p| p.go_back()),
-    ("go-forward", |_, p| p.go_forward()),
-    ("go-up", |_, p| p.go_up()),
-    ("go-home", |w, _| w.go(Location::home())),
-    ("edit-location", |w, _| w.path_bar().edit()),
-    ("search", |w, _| w.toggle_search()),
-    ("reload", |_, p| p.reload()),
     ("new-tab", |w, p| {
         w.add_tab(p.location(), true);
     }),
-    ("close-tab", |w, _| w.close_tab()),
-    ("close", |w, _| w.widget.close()),
+    ("close-tab", |w, _| w.close_current_tab()),
+    ("close", |w, _| w.ask_close()),
     ("reopen-tab", |w, _| w.reopen_tab()),
-    ("next-tab", |w, _| w.next_tab(true)),
-    ("previous-tab", |w, _| w.next_tab(false)),
-    ("toggle-view", |_, _| {
-        app::state().update_config(|c| {
-            c.view = if c.view == View::Grid { View::List } else { View::Grid };
-        })
-    }),
-    ("toggle-sidebar", |w, _| w.toggle_sidebar()),
+    ("next-tab", |w, _| w.next_tab(1)),
+    ("previous-tab", |w, _| w.next_tab(-1)),
     ("connect-server", |w, _| dialogs::connect_server(w)),
     ("preferences", |w, _| dialogs::preferences(w)),
     ("shortcuts", |w, _| dialogs::shortcuts(w)),
     ("about", |w, _| dialogs::about(w)),
-    ("view-list", |_, _| app::state().update_config(|c| c.view = View::List)),
+    ("quit", |_, _| {
+        if let Some(app) = &app::state().app {
+            app.quit();
+        }
+    }),
+    ("new-window", |_, p| {
+        Window::open(p.location(), &[]);
+    }),
 ];
 
-const VIEW_HANDLERS: [(&str, fn()); 4] = [
+/// Affichage, commun au gestionnaire et au sélecteur.
+const VIEW_HANDLERS: &[(&str, fn())] = &[
+    ("view-list", || app::state().update_config(|c| c.view = View::List)),
+    ("toggle-view", || {
+        app::state().update_config(|c| {
+            c.view = if c.view == View::Grid { View::List } else { View::Grid };
+        });
+    }),
+    ("show-hidden", || app::state().update_config(|c| c.show_hidden = !c.show_hidden)),
+    ("folders-first", || app::state().update_config(|c| c.folders_first = !c.folders_first)),
+    ("sort-descending", || app::state().update_config(|c| c.sort_descending = !c.sort_descending)),
+    ("sort-by-name", || sort_by("name")),
+    ("sort-by-modified", || sort_by("modified")),
+    ("sort-by-size", || sort_by("size")),
+    ("sort-by-type", || sort_by("type")),
     ("view-grid", || app::state().update_config(|c| c.view = View::Grid)),
     ("zoom-in", || page::zoom(1)),
     ("zoom-out", || page::zoom(-1)),
     ("zoom-reset", || page::zoom(0)),
 ];
 
-pub fn add_to_window(window: &Rc<Window>) {
-    for (name, handler) in HANDLERS {
-        let action = gio::SimpleAction::new(name, None);
-        let weak = Rc::downgrade(window);
-        action.connect_activate(move |_, _| {
-            if let Some(window) = weak.upgrade()
-                && let Some(page) = window.page()
-            {
-                handler(&window, &page);
-            }
-        });
-        window.actions.add_action(&action);
+/// Lance l'action `name` si la fenêtre la connaît et si elle est permise en ce moment.
+pub fn run(window: &Rc<Window>, name: &str) {
+    fn find<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
+        table.iter().find(|(n, _)| *n == name).map(|(_, run)| *run)
     }
-    for (name, handler) in VIEW_HANDLERS {
-        let action = gio::SimpleAction::new(name, None);
-        action.connect_activate(move |_, _| handler());
-        window.actions.add_action(&action);
+    let Some(page) = window.page() else { return };
+    if disabled(window, &page).contains(&name) {
+        return;
     }
-    let tab = gio::SimpleAction::new("tab", Some(glib::VariantTy::INT32));
-    let weak = Rc::downgrade(window);
-    tab.connect_activate(move |_, index| {
-        if let (Some(window), Some(index)) = (weak.upgrade(), index.and_then(|i| i.get())) {
-            window.select_tab(index);
+    if let Some(run) = find(VIEW_HANDLERS, name) {
+        run();
+    } else if let Some(run) = find(SHARED, name) {
+        run(window, &page);
+    } else if let Some(picker) = window.picker() {
+        if let Some(run) = find(PICKER_HANDLERS, name) {
+            run(&picker, window, &page);
         }
-    });
-    window.actions.add_action(&tab);
-    window.widget.insert_action_group("win", Some(&window.actions));
+    } else if let Some(run) = find(HANDLERS, name) {
+        run(window, &page);
+    } else if let Some(index) = name.strip_prefix("tab-").and_then(|n| n.parse::<usize>().ok()) {
+        window.select_nth(index.wrapping_sub(1));
+    } else {
+        tracing::warn!("action inconnue");
+    }
 }
 
-/// Désactive ce qui n'a pas de sens pour la sélection et l'emplacement affichés.
-pub fn update(window: &Rc<Window>, page: &Rc<Page>) {
+/// Ce qui n'a pas de sens pour la sélection et l'emplacement affichés.
+pub fn disabled(window: &Window, page: &Page) -> Vec<&'static str> {
     let state = app::state();
     let location = page.location();
     let trash = location == Location::Trash;
     let folder = location.folder().is_some() && !page.is_searching();
-    let some = !page.selection.selection().is_empty();
-    let enable = |names: &[&str], on: bool| {
-        for name in names {
-            if let Some(action) =
-                window.actions.lookup_action(name).and_downcast::<gio::SimpleAction>()
-            {
-                action.set_enabled(on);
-            }
+    let some = page.has_selection();
+    let mut off = Vec::new();
+    let mut enable = |names: &[&'static str], on: bool| {
+        if !on {
+            off.extend_from_slice(names);
         }
     };
     enable(&["go-back"], page.can_go_back());
     enable(&["go-forward"], page.can_go_forward());
     enable(&["go-up"], location.parent().is_some());
+    enable(&["new-folder"], folder);
+    enable(&["open"], some);
+    if let Some(picker) = window.picker() {
+        enable(&["accept"], picker.is_ready(page));
+        enable(&["new-folder"], picker.creates_folders());
+        return off;
+    }
     enable(&["undo"], !state.undo.borrow().is_empty());
     enable(&["redo"], !state.redo.borrow().is_empty());
-    enable(&["open", "delete", "trash", "properties", "preview"], some);
+    enable(&["delete", "trash", "properties", "preview"], some);
     enable(
         &["copy", "cut", "copy-path", "rename", "move-to", "copy-to", "star", "unstar", "compress"],
         some && !trash,
     );
     enable(&["link"], some && folder);
     enable(&["restore"], some && trash);
-    enable(&["empty-trash"], !trash || page.selection.n_items() > 0);
-    enable(&["paste", "paste-link", "new-folder", "new-document"], folder);
+    enable(&["empty-trash"], !trash || page.count() > 0);
+    enable(&["paste", "paste-link", "new-document"], folder);
     enable(&["terminal-here"], location.path().is_some());
+    off
 }
+
+fn copy_text(window: &Rc<Window>, text: &str, count: usize) {
+    window.toast(match clipboard::set_text(text) {
+        false => NO_CLIPBOARD,
+        true if count > 1 => "Chemins copiés",
+        true => "Chemin copié",
+    });
+}
+
+const NO_CLIPBOARD: &str = "Le presse-papiers n'est pas disponible";
 
 /// Au-delà, on demande confirmation : Ctrl+A puis Entrée ne doit pas ouvrir mille onglets.
 const MANY: usize = 20;
@@ -509,7 +592,10 @@ fn to_clipboard(window: &Rc<Window>, page: &Page, cut: bool) {
     if files.is_empty() {
         return;
     }
-    clipboard::set_files(&files, cut);
+    if !clipboard::set_files(&files, cut) {
+        window.toast(NO_CLIPBOARD);
+        return;
+    }
     let word = if cut { "prêt à être déplacé" } else { "copié dans le presse-papiers" };
     let plural = if files.len() > 1 {
         word.replace("prêt", "prêts").replace("déplacé", "déplacés").replace("copié", "copiés")
@@ -528,11 +614,7 @@ fn paste(window: &Rc<Window>, dest: gio::File, force: Option<Mode>) {
                 jobs::transfer(&window, files, dest, mode);
                 if cut && mode == Mode::Move {
                     // Un second collage chercherait des fichiers qui ont bougé.
-                    if let Some(display) = gtk::gdk::Display::default() {
-                        let _ = display.clipboard().set_content(None::<&gtk::gdk::ContentProvider>);
-                    }
-                    app::state().cut.borrow_mut().clear();
-                    app::emit(&app::Event::Clipboard);
+                    clipboard::clear();
                 }
             }
             Content::Image(data) => save_image(&window, dest, data),
@@ -542,7 +624,7 @@ fn paste(window: &Rc<Window>, dest: gio::File, force: Option<Mode>) {
 }
 
 /// Colle une capture d'écran sous forme de fichier.
-fn save_image(window: &Rc<Window>, dest: gio::File, data: glib::Bytes) {
+fn save_image(window: &Rc<Window>, dest: gio::File, data: Vec<u8>) {
     jobs::create(window, "collage d'une image".into(), move || {
         let name = hdg_files_core::names::free_name("Image collée.png", false, |n| {
             dest.child(n).query_exists(gio::Cancellable::NONE)
@@ -563,26 +645,59 @@ fn save_image(window: &Rc<Window>, dest: gio::File, data: glib::Bytes) {
 mod tests {
     use super::*;
 
+    fn names(picker: bool) -> Vec<&'static str> {
+        let mut names: Vec<_> = VIEW_HANDLERS.iter().map(|(n, _)| *n).collect();
+        names.extend(SHARED.iter().map(|(n, _)| *n));
+        if picker {
+            names.extend(PICKER_HANDLERS.iter().map(|(n, _)| *n));
+        } else {
+            names.extend(HANDLERS.iter().map(|(n, _)| *n));
+        }
+        names
+    }
+
     #[test]
-    fn every_accelerator_has_an_action() {
-        let known = |name: &str| {
-            HANDLERS.iter().any(|(n, _)| *n == name)
-                || VIEW_HANDLERS.iter().any(|(n, _)| *n == name)
-        };
-        for (action, _) in ACCELS {
-            if let Some(name) = action.strip_prefix("win.") {
-                assert!(known(name), "{action}");
+    fn every_key_has_an_action() {
+        for (tables, picker) in
+            [([WINDOW_KEYS, VIEW_KEYS], false), ([PICKER_WINDOW_KEYS, PICKER_VIEW_KEYS], true)]
+        {
+            let known = names(picker);
+            for (action, _) in tables.into_iter().flatten() {
+                assert!(known.contains(action) || action.starts_with("tab-"), "{action}");
             }
         }
     }
 
     #[test]
-    fn action_names_are_unique() {
-        let mut names: Vec<_> = HANDLERS.iter().map(|(n, _)| *n).collect();
-        names.extend(VIEW_HANDLERS.iter().map(|(n, _)| *n));
-        let count = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), count);
+    fn action_names_and_keys_are_unique() {
+        for picker in [false, true] {
+            let mut names = names(picker);
+            let count = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), count);
+        }
+        for tables in [[WINDOW_KEYS, VIEW_KEYS], [PICKER_WINDOW_KEYS, PICKER_VIEW_KEYS]] {
+            let mut keys: Vec<_> = tables.into_iter().flatten().flat_map(|(_, k)| *k).collect();
+            let count = keys.len();
+            keys.sort_unstable();
+            keys.dedup();
+            assert_eq!(keys.len(), count);
+        }
+    }
+
+    #[test]
+    fn picker_changes_no_file() {
+        let picker = names(true);
+        for (name, _) in HANDLERS {
+            assert!(!picker.contains(name) || ["open", "new-folder"].contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn keys_are_shown_in_french() {
+        assert_eq!(key_of("trash").as_deref(), Some("Suppr"));
+        assert_eq!(key_of("redo").as_deref(), Some("Ctrl+Maj+Z"));
+        assert_eq!(key_of("restore"), None);
     }
 }

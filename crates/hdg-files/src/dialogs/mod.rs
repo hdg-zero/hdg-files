@@ -1,169 +1,144 @@
 //! Dialogues : saisie de noms, confirmations, conflits et préférences.
 
 mod batch;
+mod form;
+mod mount;
 mod names;
 mod settings;
 
 use std::rc::Rc;
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
+use hdg_files_core::chooser::{Method, Request};
 use hdg_files_core::ops::{Answer, Conflict, Failure, Resolution, display_name};
 use hdg_files_core::trash::TrashedItem;
 use hdg_files_core::{format, listing};
 
-use crate::app;
 use crate::location::Location;
+use crate::portal::Picker;
 use crate::window::Window;
 use crate::{jobs, launch};
 
+pub use form::{CANCEL, Dialog, Form, Group, Row, answer, set_field, window_closed};
+use form::{Item, Kind, Style};
+pub use mount::mount_operation;
 pub use names::{ask_bookmark_name, ask_folder_name, compress, new_document, new_folder, rename};
 pub use settings::{about, preferences, shortcuts};
-
-const DESTRUCTIVE: adw::ResponseAppearance = adw::ResponseAppearance::Destructive;
-const SUGGESTED: adw::ResponseAppearance = adw::ResponseAppearance::Suggested;
-
-fn alert(title: &str, body: &str, responses: &[(&str, &str)]) -> adw::AlertDialog {
-    let dialog = adw::AlertDialog::new(Some(title), Some(body));
-    dialog.add_responses(responses);
-    if let Some((first, _)) = responses.first() {
-        dialog.set_close_response(first);
-    }
-    dialog
-}
 
 /// Demande quoi faire d'un nom déjà pris.
 pub async fn conflict(window: &Rc<Window>, conflict: &Conflict) -> Answer {
     let merge = conflict.source_is_dir && conflict.target_is_dir;
     let name = display_name(&conflict.target);
-    let (title, body, replace) = if merge {
+    let (title, body, replace, style) = if merge {
         (
             format!("Fusionner le dossier « {name} » ?"),
             "Un dossier du même nom existe déjà. Ses fichiers sont gardés, et chaque doublon vous \
              sera signalé.",
             "Fusionner",
+            Style::Suggested,
         )
     } else {
         (
             format!("Remplacer « {name} » ?"),
             "Un élément du même nom existe déjà. L'ancien ira à la corbeille.",
             "Remplacer",
+            Style::Destructive,
         )
     };
-    let dialog = alert(
-        &title,
-        body,
-        &[
-            ("cancel", "Annuler"),
-            ("skip", "Ignorer"),
-            ("rename", "Garder les deux"),
-            ("replace", replace),
-        ],
-    );
-    dialog.set_response_appearance("replace", if merge { SUGGESTED } else { DESTRUCTIVE });
-    dialog.set_default_response(Some("rename"));
-
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let mut form = Form::new(title, body);
     if !merge {
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
-        for (label, file) in [("Existant", &conflict.target), ("Nouveau", &conflict.source)] {
-            list.append(&summary_row(label, file).await);
-        }
-        content.append(&list);
+        let existing = Row::info("existing", "Existant", summary(&conflict.target).await);
+        let new = Row::info("new", "Nouveau", summary(&conflict.source).await);
+        form = form.rows([existing, new]);
     }
-    let entry = adw::EntryRow::builder().title("Nouveau nom").text(&conflict.suggested).build();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    list.append(&entry);
-    content.append(&list);
-    let all = gtk::CheckButton::with_label("Appliquer à tous les conflits suivants");
-    content.append(&all);
-    dialog.set_extra_child(Some(&content));
-    entry.connect_changed(glib::clone!(
-        #[weak]
-        dialog,
-        move |entry| {
-            let valid = hdg_files_core::names::problem(&entry.text()).is_none();
-            dialog.set_response_enabled("rename", valid);
-        }
-    ));
-    // Un nom choisi à la main ne vaut que pour cet élément.
-    all.connect_toggled(glib::clone!(
-        #[weak]
-        entry,
-        move |all| entry.set_sensitive(!all.is_active())
-    ));
-
-    let response = dialog.choose_future(Some(&window.widget)).await;
-    let apply_to_all = all.is_active();
+    let mut form = form
+        .rows([
+            Row::text("name", "Nouveau nom", &conflict.suggested),
+            Row::check("all", "Appliquer à tous les conflits suivants"),
+        ])
+        .cancel("Annuler")
+        .button("skip", "Ignorer", Style::Plain)
+        .button("rename", "Garder les deux", Style::Plain)
+        .button("replace", replace, style);
+    form.default = Some("rename");
+    let dialog = Dialog::with_changes(window, form, |dialog, _| {
+        dialog.update(|form| {
+            let problem = hdg_files_core::names::problem(&form.text("name"));
+            // Un nom choisi à la main ne vaut que pour cet élément.
+            let all = form.value("all").on();
+            form.enable("rename", all || problem.is_none());
+            if let Some(row) = form.row("name") {
+                row.enabled = !all;
+                row.error = problem.filter(|_| !all).map(Into::into);
+            }
+        });
+    });
+    let response = dialog.answer().await;
+    let form = dialog.form.borrow();
+    let (apply_to_all, name) = (form.value("all").on(), form.text("name"));
     let resolution = match response.as_str() {
         "replace" => Resolution::Replace,
         "skip" => Resolution::Skip,
-        "rename" if apply_to_all || entry.text() == conflict.suggested => Resolution::KeepBoth,
-        "rename" => Resolution::Rename(entry.text().into()),
+        "rename" if apply_to_all || name == conflict.suggested => Resolution::KeepBoth,
+        "rename" => Resolution::Rename(name),
         _ => Resolution::Cancel,
     };
     Answer { resolution, apply_to_all }
 }
 
-async fn summary_row(label: &str, file: &gio::File) -> adw::ActionRow {
+async fn summary(file: &gio::File) -> String {
     let target = file.clone();
     let entry =
         gio::spawn_blocking(move || listing::read_one(&target, &gio::Cancellable::new())).await;
-    let detail = match entry {
+    match entry {
         Ok(Ok(e)) => format!("{}, modifié : {}", format::size(e.size), format::date(e.modified)),
         _ => String::new(),
-    };
-    adw::ActionRow::builder().title(label).subtitle(detail).build()
+    }
+}
+
+/// Question dont la réponse prudente est « Annuler ».
+async fn confirm(window: &Window, title: &str, body: &str, accept: &str, style: Style) -> bool {
+    let form = Form::new(title, body).cancel("Annuler").button("accept", accept, style);
+    Dialog::open(window, form).answer().await == "accept"
 }
 
 /// Demande avant de rendre à une application l'adresse d'un fichier existant.
-pub async fn confirm_overwrite(parent: &impl IsA<gtk::Widget>, name: &str) -> bool {
-    let dialog = alert(
+pub async fn confirm_overwrite(window: &Window, name: &str) -> bool {
+    confirm(
+        window,
         &format!("Remplacer « {name} » ?"),
         "Ce fichier existe déjà. L'application écrira à sa place, sans passer par la corbeille.",
-        &[("cancel", "Annuler"), ("replace", "Remplacer")],
-    );
-    dialog.set_response_appearance("replace", DESTRUCTIVE);
-    dialog.set_default_response(Some("cancel"));
-    dialog.choose_future(Some(parent)).await == "replace"
+        "Remplacer",
+        Style::Destructive,
+    )
+    .await
 }
 
 /// Demande avant d'ouvrir beaucoup d'éléments à la fois.
 pub async fn confirm_open(window: &Rc<Window>, count: usize) -> bool {
-    let dialog = alert(
+    confirm(
+        window,
         &format!("Ouvrir {} ?", format::count(count as u64, "élément", "éléments")),
         "Chaque dossier prendra un onglet, et chaque fichier s'ouvrira dans son application.",
-        &[("cancel", "Annuler"), ("open", "Tout ouvrir")],
-    );
-    dialog.set_response_appearance("open", SUGGESTED);
-    dialog.choose_future(Some(&window.widget)).await == "open"
+        "Tout ouvrir",
+        Style::Suggested,
+    )
+    .await
 }
 
 pub fn confirm_delete(window: &Rc<Window>, files: Vec<gio::File>, no_trash: bool) {
     if files.is_empty() {
         return;
     }
-    let what = jobs::describe(&files);
+    let title = format!("Supprimer définitivement {} ?", jobs::describe(&files));
     let body = if no_trash {
         "Ce volume n'a pas de corbeille. La suppression est immédiate et irréversible."
     } else {
         "Cette action est irréversible."
     };
-    let dialog = alert(
-        &format!("Supprimer définitivement {what} ?"),
-        body,
-        &[("cancel", "Annuler"), ("delete", "Supprimer")],
-    );
-    dialog.set_response_appearance("delete", DESTRUCTIVE);
     let window = Rc::clone(window);
     glib::spawn_future_local(async move {
-        if dialog.choose_future(Some(&window.widget)).await == "delete" {
+        if confirm(&window, &title, body, "Supprimer", Style::Destructive).await {
             jobs::delete(&window, files);
         }
     });
@@ -175,15 +150,11 @@ pub fn confirm_purge(window: &Rc<Window>, items: Vec<TrashedItem>) {
         return;
     }
     let what = format::count(items.len() as u64, "élément", "éléments");
-    let dialog = alert(
-        &format!("Supprimer définitivement {what} ?"),
-        "Le contenu quittera la corbeille sans retour possible.",
-        &[("cancel", "Annuler"), ("delete", "Supprimer")],
-    );
-    dialog.set_response_appearance("delete", DESTRUCTIVE);
+    let title = format!("Supprimer définitivement {what} ?");
     let window = Rc::clone(window);
     glib::spawn_future_local(async move {
-        if dialog.choose_future(Some(&window.widget)).await == "delete" {
+        let body = "Le contenu quittera la corbeille sans retour possible.";
+        if confirm(&window, &title, body, "Supprimer", Style::Destructive).await {
             jobs::purge(&window, items);
         }
     });
@@ -198,26 +169,12 @@ pub fn failures(window: &Rc<Window>, title: &str, failures: &[Failure]) {
         window.toast(&line(one));
         return;
     }
-    let dialog = alert(
-        &format::count(failures.len() as u64, "élément en échec", "éléments en échec"),
-        &format!("{title}. Les autres éléments ont été traités."),
-        &[("close", "Fermer")],
-    );
     let text: Vec<String> = failures.iter().take(500).map(line).collect();
-    let label = gtk::Label::builder()
-        .label(text.join("\n"))
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(true)
-        .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&label)
-        .propagate_natural_height(true)
-        .max_content_height(260)
-        .build();
-    dialog.set_extra_child(Some(&scroll));
-    dialog.present(Some(&window.widget));
+    let form = Form::new(
+        format::count(failures.len() as u64, "élément en échec", "éléments en échec"),
+        format!("{title}. Les autres éléments ont été traités."),
+    );
+    Dialog::open(window, form.rows([Row::note(text.join("\n"))]).cancel("Fermer"));
 }
 
 /// Fait choisir un dossier, puis appelle `then` avec les fichiers et la destination.
@@ -230,12 +187,14 @@ pub fn choose_folder(
     if files.is_empty() {
         return;
     }
-    let start = files[0].parent();
-    let dialog = gtk::FileDialog::builder().title(accept).accept_label(accept).modal(true).build();
-    dialog.set_initial_folder(start.as_ref());
-    let window = Rc::clone(window);
-    glib::spawn_future_local(async move {
-        if let Ok(dest) = dialog.select_folder_future(Some(&window.widget)).await {
+    let options = glib::VariantDict::new(None);
+    options.insert("directory", true);
+    options.insert("accept_label", accept);
+    let request = Request::parse(Method::OpenFile, "", accept, &options.end());
+    let start = files[0].parent().map_or_else(Location::home, Location::Folder);
+    let owner = Rc::downgrade(window);
+    Picker::choose_folder(window, request, start, move |dest| {
+        if let Some(window) = owner.upgrade() {
             then(&window, files, dest);
         }
     });
@@ -243,147 +202,106 @@ pub fn choose_folder(
 
 /// Choix d'une application, avec la possibilité d'en faire celle par défaut.
 pub fn open_with(window: &Rc<Window>, files: Vec<gio::File>, content_type: &str) {
-    let dialog =
-        adw::Dialog::builder().title("Ouvrir avec").content_width(400).content_height(480).build();
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .css_classes(["boxed-list"])
-        .valign(gtk::Align::Start)
-        .build();
     let recommended = gio::AppInfo::recommended_for_type(content_type);
     let mut apps = recommended.clone();
     let mut others: Vec<_> = gio::AppInfo::all()
         .into_iter()
-        .filter(|a| a.should_show() && a.supports_uris() || a.supports_files())
-        .filter(|a| a.should_show() && !recommended.iter().any(|r| r.equal(a)))
+        .filter(|a| a.should_show() && (a.supports_uris() || a.supports_files()))
+        .filter(|a| !recommended.iter().any(|r| r.equal(a)))
         .collect();
     others.sort_by_key(|a| a.name().to_lowercase());
     apps.extend(others);
-    for (index, app) in apps.iter().enumerate() {
-        let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&app.name()))
-            .activatable(true)
-            .build();
-        if index < recommended.len() {
-            row.set_subtitle("Recommandée");
-        }
-        let icon = gtk::Image::builder().pixel_size(32).build();
-        icon.set_from_gicon(
-            &app.icon()
-                .unwrap_or_else(|| gio::ThemedIcon::new("application-x-executable").upcast()),
-        );
-        row.add_prefix(&icon);
-        list.append(&row);
-    }
-
-    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher une application").build();
-    list.set_filter_func(glib::clone!(
-        #[weak]
-        search,
-        #[upgrade_or]
-        true,
-        move |row| {
-            let wanted = hdg_files_core::search::fold(&search.text());
-            row.downcast_ref::<adw::ActionRow>()
-                .is_none_or(|r| hdg_files_core::search::fold(&r.title()).contains(&wanted))
-        }
-    ));
-    search.connect_search_changed(glib::clone!(
-        #[weak]
-        list,
-        move |_| list.invalidate_filter()
-    ));
-    // Le champ garde Échap pour lui : sans cela, la touche ne fermerait pas la fenêtre.
-    search.connect_stop_search(glib::clone!(
-        #[weak]
-        dialog,
-        move |_| {
-            dialog.close();
-        }
-    ));
-
-    let default = gtk::CheckButton::with_label("Toujours utiliser pour ce type de fichier");
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .margin_start(16)
-        .margin_end(16)
-        .margin_top(4)
-        .margin_bottom(16)
-        .build();
-    let scroll = gtk::ScrolledWindow::builder().child(&list).vexpand(true).build();
-    for child in [search.upcast_ref::<gtk::Widget>(), scroll.upcast_ref(), default.upcast_ref()] {
-        content.append(child);
-    }
-    let view = adw::ToolbarView::builder().content(&content).build();
-    view.add_top_bar(&adw::HeaderBar::new());
-    dialog.set_child(Some(&view));
-
+    let count = recommended.len();
+    let list = move |apps: &[gio::AppInfo], wanted: &str| -> (Vec<Item>, Vec<usize>) {
+        let wanted = hdg_files_core::search::fold(wanted);
+        let matches = |a: &gio::AppInfo| hdg_files_core::search::fold(&a.name()).contains(&wanted);
+        let found = apps.iter().enumerate().filter(|(_, a)| matches(a));
+        found
+            .map(|(index, app)| {
+                let detail = if index < count { "Recommandée" } else { "" };
+                let item = Item {
+                    title: app.name().into(),
+                    detail: detail.into(),
+                    themed: app_icons(app),
+                    error: None,
+                };
+                (item, index)
+            })
+            .unzip()
+    };
+    let (items, _) = list(&apps, "");
+    let mut form = Form::new("Ouvrir avec", "")
+        .rows([
+            Row::text("search", "", "").placeholder("Rechercher une application"),
+            Row::list(Kind::List, "app", items),
+            Row::check("default", "Toujours utiliser pour ce type de fichier"),
+        ])
+        .cancel("Annuler")
+        .focus("search");
+    form.panel = true;
     let (weak, content_type) = (Rc::downgrade(window), content_type.to_owned());
-    list.connect_row_activated(glib::clone!(
-        #[weak]
-        dialog,
-        move |_, row| {
-            let (Some(window), Some(app)) = (weak.upgrade(), apps.get(row.index() as usize)) else {
-                return;
-            };
-            if default.is_active()
-                && let Err(error) = app.set_as_default_for_type(&content_type)
-            {
-                window.toast(&format!("Choix non enregistré : {}", error.message()));
+    Dialog::with_changes(window, form, move |dialog, key| {
+        let (wanted, chosen, default) = {
+            let form = dialog.form.borrow();
+            (form.text("search"), form.value("app"), form.value("default").on())
+        };
+        let (items, indexes) = list(&apps, &wanted);
+        match key {
+            "search" => dialog.update(|form| {
+                if let Some(row) = form.row("app") {
+                    row.items = items;
+                }
+            }),
+            "app" => {
+                let app = indexes.get(chosen.number()).and_then(|i| apps.get(*i));
+                let (Some(window), Some(app)) = (weak.upgrade(), app) else { return };
+                if default && let Err(error) = app.set_as_default_for_type(&content_type) {
+                    window.toast(&format!("Choix non enregistré : {}", error.message()));
+                }
+                launch::with(&window, app, &files);
+                dialog.close();
             }
-            launch::with(&window, app, &files);
-            dialog.close();
-        }
-    ));
-    dialog.present(Some(&window.widget));
-}
-
-pub fn connect_server(window: &Rc<Window>) {
-    let dialog = alert(
-        "Se connecter à un serveur",
-        "Exemples : smb://serveur/partage, sftp://utilisateur@serveur/dossier, dav://serveur.",
-        &[("cancel", "Annuler"), ("connect", "Se connecter")],
-    );
-    dialog.set_response_appearance("connect", SUGGESTED);
-    dialog.set_default_response(Some("connect"));
-    dialog.set_response_enabled("connect", false);
-    let entry = gtk::Entry::builder()
-        .placeholder_text("Adresse du serveur")
-        .input_purpose(gtk::InputPurpose::Url)
-        .activates_default(true)
-        .build();
-    entry.connect_changed(glib::clone!(
-        #[weak]
-        dialog,
-        move |entry| {
-            let text = entry.text();
-            let supported = glib::Uri::peek_scheme(text.trim()).is_some_and(|scheme| {
-                gio::Vfs::default().supported_uri_schemes().contains(&scheme)
-            });
-            dialog.set_response_enabled("connect", supported);
-        }
-    ));
-    dialog.set_extra_child(Some(&entry));
-    dialog.set_focus(Some(&entry));
-    let window = Rc::clone(window);
-    glib::spawn_future_local(async move {
-        if dialog.choose_future(Some(&window.widget)).await == "connect" {
-            window.go(Location::parse(&entry.text(), std::path::Path::new("/")));
+            _ => {}
         }
     });
 }
 
-/// Groupe d'éléments encadré, partagé par les dialogues.
-fn group(title: &str, rows: &[&gtk::Widget]) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title(title).build();
-    for row in rows {
-        group.add(*row);
+/// Icône d'une application : noms du thème, ou chemin d'un fichier.
+fn app_icons(app: &gio::AppInfo) -> Vec<String> {
+    let Some(icon) = app.icon() else { return Vec::new() };
+    if let Some(themed) = icon.downcast_ref::<gio::ThemedIcon>() {
+        return themed.names().iter().map(ToString::to_string).collect();
     }
-    group
+    let file = icon.downcast_ref::<gio::FileIcon>().and_then(|i| i.file().path());
+    file.map(|p| p.to_string_lossy().into_owned()).into_iter().collect()
 }
 
-/// Copie des préférences courantes.
-fn config() -> hdg_files_core::config::Config {
-    app::state().config.borrow().clone()
+pub fn connect_server(window: &Rc<Window>) {
+    let schemes = gio::Vfs::default().supported_uri_schemes();
+    let body = if schemes.iter().any(|s| s == "sftp" || s == "smb") {
+        "Exemples : smb://serveur/partage, sftp://utilisateur@serveur/dossier, dav://serveur."
+    } else {
+        "Le paquet gvfs n'est pas installé : il apporte SFTP, WebDAV et FTP, et gvfs-smb les \
+         partages Windows."
+    };
+    let mut form = Form::new("Se connecter à un serveur", body)
+        .rows([Row::text("address", "Adresse du serveur", "")])
+        .cancel("Annuler")
+        .accept("connect", "Se connecter")
+        .focus("address");
+    form.enable("connect", false);
+    let dialog = Dialog::with_changes(window, form, move |dialog, _| {
+        dialog.update(|form| {
+            let text = form.text("address");
+            let scheme = glib::Uri::peek_scheme(text.trim());
+            form.enable("connect", scheme.is_some_and(|s| schemes.contains(&s)));
+        });
+    });
+    let window = Rc::clone(window);
+    glib::spawn_future_local(async move {
+        if dialog.answer().await != CANCEL {
+            let address = dialog.form.borrow().text("address");
+            window.go(Location::parse(&address, std::path::Path::new("/")));
+        }
+    });
 }

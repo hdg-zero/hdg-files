@@ -5,19 +5,26 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 use hdg_files_core::bookmarks::{self, Bookmark};
-use hdg_files_core::config::Config;
+use hdg_files_core::config::{Config, Theme, View};
 use hdg_files_core::ops::Step;
 use hdg_files_core::probe::{Links, Probe, UI_WAIT, probe};
+use hdg_files_core::search::Category;
+use serde_json::json;
 
+use crate::bridge::{Bridge, Shell};
+use crate::clipboard::Clipboard;
+use crate::dialogs::Dialog;
+use crate::drops::Dragged;
 use crate::jobs::Job;
 use crate::location::Location;
-use crate::page::Page;
-use crate::portal::Picker;
+use crate::page::{GRID_SIZES, LIST_SIZES};
+use crate::preview::Preview;
+use crate::protocol::Request;
+use crate::sidebar::Sidebar;
 use crate::window::Window;
-use crate::{Args, actions, dbus, theme, thumbs};
+use crate::{Args, actions, clipboard, dbus, drops, menus, preview, theme, thumbs};
 
 pub const APP_ID: &str = "io.github.hdg_zero.Files";
 /// Au-delà, les annulations les plus anciennes sont oubliées.
@@ -32,7 +39,7 @@ pub enum Event {
     Places,
     /// La corbeille s'est vidée ou remplie : seule son icône change.
     TrashIcon,
-    /// Éléments coupés dans le presse-papiers.
+    /// Contenu du presse-papiers modifié.
     Clipboard,
     /// Pile d'annulation modifiée.
     Undo,
@@ -59,23 +66,26 @@ enum Check {
 }
 
 pub struct State {
-    /// Absente du sélecteur, qui n'est pas une application au sens de GTK.
-    pub app: Option<adw::Application>,
-    /// Actions « app. », communes à toutes les fenêtres.
-    pub actions: gio::ActionMap,
+    /// Absente du sélecteur, qui ne tourne pas comme une application D-Bus.
+    pub app: Option<gio::Application>,
+    shell: Shell,
     pub config: RefCell<Config>,
     pub bookmarks: RefCell<Vec<Bookmark>>,
     pub starred: RefCell<Vec<String>>,
     /// Adresses coupées, affichées en transparence jusqu'au collage.
     pub cut: RefCell<HashSet<String>>,
+    pub clipboard: Clipboard,
     pub undo: RefCell<Vec<Undoable>>,
     pub redo: RefCell<Vec<Undoable>>,
     pub jobs: RefCell<Vec<Rc<Job>>>,
     pub windows: RefCell<Vec<Rc<Window>>>,
-    /// Tous les onglets, y compris pendant leur passage d'une fenêtre à l'autre.
-    pub pages: RefCell<Vec<Rc<Page>>>,
-    /// Fenêtres du sélecteur de fichiers. Toujours vide dans le gestionnaire.
-    pub pickers: RefCell<Vec<Rc<Picker>>>,
+    /// Dernière fenêtre utilisée.
+    active: Cell<u64>,
+    pub dialogs: RefCell<Vec<Rc<Dialog>>>,
+    pub menu: RefCell<Option<menus::Open>>,
+    pub dragged: RefCell<Option<Dragged>>,
+    pub preview: RefCell<Option<Rc<Preview>>>,
+    pub sidebar: Sidebar,
     pub thumbs: thumbs::Loader,
     pub volumes: gio::VolumeMonitor,
     /// Dernier état connu, voir [`State::check_trash`].
@@ -85,6 +95,11 @@ pub struct State {
     /// Écrit les préférences : chaque processus a son fichier.
     persist: fn(&Config) -> std::io::Result<()>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
+    pub bridge: RefCell<Option<Rc<Bridge>>>,
+    /// Garde le programme en vie tant qu'une fenêtre est ouverte.
+    hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+    next_id: Cell<u64>,
+    failed: Cell<bool>,
 }
 
 thread_local! {
@@ -96,24 +111,287 @@ pub fn state() -> Rc<State> {
     STATE.with_borrow(|s| s.clone()).expect("état demandé avant le démarrage")
 }
 
+/// Envoie un message à l'interface, si elle est là.
+pub fn send(message: &impl serde::Serialize) {
+    let bridge = state().bridge.borrow().clone();
+    if let Some(bridge) = bridge {
+        bridge.send(message);
+    }
+}
+
+/// Numéro jamais réutilisé : une demande en retard ne vise pas un autre objet.
+pub fn new_id() -> u64 {
+    let state = state();
+    state.next_id.set(state.next_id.get() + 1);
+    state.next_id.get()
+}
+
 /// Transmet un changement à toutes les fenêtres.
 pub fn emit(event: &Event) {
     let state = state();
-    let pages = state.pages.borrow().clone();
-    for page in pages {
-        page.on_event(event);
+    match event {
+        Event::Config => send_config(),
+        Event::Places | Event::TrashIcon => state.sidebar.rebuild(),
+        Event::Jobs => crate::jobs::publish(),
+        _ => {}
     }
-    let windows = state.windows.borrow().clone();
-    for window in windows {
-        window.on_event(event);
+    for window in state.windows() {
+        for page in window.pages() {
+            page.on_event(event);
+        }
+        window.touch();
     }
-    let pickers = state.pickers.borrow().clone();
-    for picker in pickers {
-        picker.on_event(event);
+}
+
+/// Apparence et préférences dont l'affichage dépend.
+fn send_config() {
+    let state = state();
+    let config = state.config.borrow();
+    if config.theme == Theme::System {
+        theme::follow_system(state.app.is_some());
+    }
+    let folder = state.bridge.borrow().as_ref().map(|b| {
+        let _ = theme::write_icons(b.folder(), &config);
+        crate::bridge::image_url(&b.folder().join(theme::folder_icon(&config)))
+    });
+    let grid = config.view == View::Grid;
+    send(&json!({
+        "type": "config",
+        "system": config.theme == Theme::System,
+        "light": theme::light(),
+        "accent": config.accent,
+        "folder": folder,
+        "ink": theme::folder_ink(&config),
+        "grid": grid,
+        "size": if grid {
+            GRID_SIZES[usize::from(config.grid_zoom)]
+        } else {
+            LIST_SIZES[usize::from(config.list_zoom)]
+        },
+        "sort": actions::sort_name(config.sort_by),
+        "descending": config.sort_descending,
+        "singleClick": config.single_click,
+        "sidebar": config.show_sidebar,
+        "keys": actions::keys(),
+        "categories": Category::ALL.map(|(_, label)| label),
+        "dates": crate::window::DATES.map(|(label, _)| label),
+    }));
+}
+
+/// Traite une demande de l'interface.
+pub fn handle(request: Request) {
+    let state = state();
+    let page = |id: u64| state.windows().iter().find_map(|w| w.page_by_id(id));
+    let window = |id: u64| {
+        let window = state.window(id);
+        if window.is_some() {
+            state.active.set(id);
+        }
+        window
+    };
+    match request {
+        Request::Hello => publish_all(),
+        Request::Action { window: id, name } => {
+            if let Some(window) = window(id) {
+                actions::run(&window, &name);
+            }
+        }
+        Request::CloseWindow { window: id } => with(window(id), |w| w.closed_by_user()),
+        // Sans passer par `window` : un redimensionnement n'en fait pas la fenêtre active.
+        Request::Resize { window: id, width, height, maximized } => {
+            with(state.window(id), |w| w.resized(width, height, maximized));
+        }
+        Request::ShowSidebar { on } => state.update_config(|c| c.show_sidebar = on),
+        Request::SelectTab { window: id, tab } => with(window(id), |w| w.select(tab)),
+        Request::CloseTab { window: id, tab } => with(window(id), |w| w.close_tab(tab)),
+        Request::MoveTab { tab, window: id, index } => {
+            with(window(id), |w| Window::move_tab(tab, w, index));
+        }
+        Request::DetachTab { tab } => Window::detach_tab(tab),
+        Request::OpenPlace { window: id, place, new_tab } => {
+            with(window(id), |w| state.sidebar.open(w, place, new_tab));
+        }
+        Request::EjectPlace { window: id, place } => {
+            with(window(id), |w| state.sidebar.eject(w, place));
+        }
+        Request::RenamePlace { window: id, place } => {
+            with(window(id), |w| state.sidebar.rename(w, place));
+        }
+        Request::MovePlace { place, anchor, after } => state.sidebar.reorder(place, anchor, after),
+        Request::OpenSegment { window: id, index } => with(window(id), |w| w.open_segment(index)),
+        Request::SubmitPath { window: id, text } => with(window(id), |w| w.submit_path(&text)),
+        Request::CompletePath { window: id, text } => with(window(id), |w| w.complete_path(text)),
+        Request::OpenSearch { window: id } => with(window(id), |w| w.open_search()),
+        Request::Search { window: id, text, category, date, content } => {
+            with(window(id), |w| w.search(&text, category, date, content));
+        }
+        Request::CloseSearch { window: id } => with(window(id), |w| w.close_search()),
+        Request::Range { page: id, first, count } => with(page(id), |p| p.set_range(first, count)),
+        Request::Press { page: id, index, ctrl, shift } => {
+            with(page(id), |p| p.press(index, ctrl, shift));
+        }
+        Request::Move { page: id, by, columns, rows, extend, keep } => {
+            with(page(id), |p| p.step(by, columns, rows, extend, keep));
+        }
+        Request::Band { page: id, start, add, rows, columns, width } => {
+            with(page(id), |p| p.band(start, add, rows, columns, width));
+        }
+        Request::ClearSelection { page: id } => with(page(id), |p| p.select_none()),
+        Request::Open { page: id, index, new_tab } => with(page(id), |p| p.open(index, new_tab)),
+        Request::Sort { by } => actions::sort_by_column(&by),
+        Request::Menu { window: id, place } => with(window(id), |w| menus::open(w, place)),
+        Request::Pick { menu, item } => menus::pick(menu, item),
+        Request::SetField { dialog, key, value } => crate::dialogs::set_field(dialog, &key, value),
+        Request::Answer { dialog, button } => crate::dialogs::answer(dialog, &button),
+        Request::CancelJob { job } => {
+            if let Some(job) = state.jobs.borrow().iter().find(|j| j.id == job) {
+                job.cancel.cancel();
+            }
+        }
+        Request::Drag { page: id } => with(page(id), drops::start),
+        Request::DragEnter { uris, transfer, can_move } => {
+            state.dragged.replace(Some(Dragged::new(&uris, transfer, can_move)));
+        }
+        Request::DragOver { window: id, place, ctrl, shift } => {
+            with(window(id), |w| drops::over(w, place, ctrl, shift));
+        }
+        Request::Drop { window: id, place, ctrl, shift } => {
+            with(window(id), |w| drops::receive(w, place, ctrl, shift));
+        }
+        Request::PreviewStep { by } => preview::step(by),
+        Request::PreviewClose => preview::close(),
+        Request::PreviewOpen => preview::open_shown(),
+        Request::PickerName { window: id, text } => {
+            with(window(id), |w| with(w.picker(), |p| p.set_typed_name(w, text)));
+        }
+        Request::PickerFilter { window: id, index } => {
+            with(window(id), |w| with(w.picker(), |p| p.set_filter(w, index)));
+        }
+        Request::PickerChoice { window: id, id: choice, value } => {
+            with(window(id), |w| with(w.picker(), |p| p.set_choice(&choice, value)));
+        }
+    }
+}
+
+/// La fenêtre ou l'onglet visé a pu disparaître entre-temps.
+fn with<T>(target: Option<T>, run: impl FnOnce(&T)) {
+    if let Some(target) = target {
+        run(&target);
+    }
+}
+
+/// Envoie tout l'état à une interface qui vient de démarrer.
+fn publish_all() {
+    let state = state();
+    send_config();
+    state.sidebar.publish();
+    state.publish_windows();
+    for window in state.windows() {
+        window.publish();
+        for page in window.pages() {
+            page.publish_all();
+        }
+    }
+    crate::jobs::publish();
+    for dialog in state.dialogs.borrow().iter() {
+        dialog.publish();
+    }
+    preview::publish();
+}
+
+/// L'interface s'est arrêtée sans qu'on le lui demande.
+pub fn interface_lost(restart: bool) {
+    let state = state();
+    state.bridge.take();
+    if restart && !state.windows.borrow().is_empty() {
+        tracing::error!("l'interface s'est arrêtée : elle est relancée");
+        if state.start_interface() {
+            return;
+        }
+    } else {
+        eprintln!("hdg-files : l'interface ne démarre pas. Détail : HDG_FILES_LOG=info hdg-files");
+    }
+    state.failed.set(true);
+    for window in state.windows() {
+        window.close();
     }
 }
 
 impl State {
+    pub fn windows(&self) -> Vec<Rc<Window>> {
+        self.windows.borrow().clone()
+    }
+
+    pub fn window(&self, id: u64) -> Option<Rc<Window>> {
+        self.windows.borrow().iter().find(|w| w.id == id).cloned()
+    }
+
+    /// Le sélecteur lancé par le portail ne modifie aucun fichier.
+    pub fn is_manager(&self) -> bool {
+        self.shell == Shell::Manager
+    }
+
+    pub fn active_window(&self) -> Option<Rc<Window>> {
+        self.window(self.active.get()).or_else(|| self.windows.borrow().last().cloned())
+    }
+
+    pub fn active_manager(&self) -> Option<Rc<Window>> {
+        self.active_window()
+            .filter(|w| w.is_manager())
+            .or_else(|| self.windows.borrow().iter().rev().find(|w| w.is_manager()).cloned())
+    }
+
+    /// Ajoute une fenêtre, et lance l'interface pour la première.
+    pub fn add_window(&self, window: Rc<Window>) {
+        self.active.set(window.id);
+        self.windows.borrow_mut().push(window);
+        if self.bridge.borrow().is_none() {
+            if !self.start_interface() {
+                self.failed.set(true);
+            }
+        } else {
+            self.publish_windows();
+        }
+    }
+
+    fn start_interface(&self) -> bool {
+        if self.hold.borrow().is_none() {
+            self.hold.replace(self.app.as_ref().map(|app| app.hold()));
+        }
+        match Bridge::start(self.shell) {
+            Ok(bridge) => {
+                self.bridge.replace(Some(bridge));
+                true
+            }
+            Err(error) => {
+                eprintln!("hdg-files : {error}");
+                self.hold.take();
+                false
+            }
+        }
+    }
+
+    /// Retire une fenêtre. Après la dernière, plus rien ne tourne.
+    pub fn remove_window(&self, id: u64) {
+        self.windows.borrow_mut().retain(|w| w.id != id);
+        if self.windows.borrow().is_empty() {
+            self.bridge.take();
+            self.preview.take();
+            self.hold.take();
+        } else {
+            self.publish_windows();
+        }
+    }
+
+    pub fn publish_windows(&self) {
+        let list: Vec<_> = self.windows.borrow().iter().map(|w| w.frame()).collect();
+        send(&json!({ "type": "windows", "list": list }));
+    }
+
+    fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
     /// Modifie les préférences ; l'écriture sur disque est regroupée.
     pub fn update_config(self: &Rc<Self>, change: impl FnOnce(&mut Config)) {
         let before = self.config.borrow().clone();
@@ -122,9 +400,6 @@ impl State {
             return;
         }
         let after = self.config.borrow().clone();
-        if (after.theme, &after.accent) != (before.theme, &before.accent) {
-            theme::apply(&after);
-        }
         if !self.save_pending.replace(true) {
             let state = Rc::clone(self);
             glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
@@ -139,7 +414,6 @@ impl State {
             ..c.clone()
         };
         if geometry(&after) != geometry(&before) {
-            actions::sync_states();
             emit(&Event::Config);
         }
     }
@@ -150,9 +424,7 @@ impl State {
         if self.save_pending.get() || *self.config.borrow() == new {
             return;
         }
-        theme::apply(&new);
         self.config.replace(new);
-        actions::sync_states();
         emit(&Event::Config);
     }
 
@@ -258,15 +530,6 @@ impl State {
         });
     }
 
-    pub fn active_window(&self) -> Option<Rc<Window>> {
-        let active = self.app.as_ref()?.active_window()?;
-        self.windows
-            .borrow()
-            .iter()
-            .find(|w| w.widget.upcast_ref::<gtk::Window>() == &active)
-            .cloned()
-    }
-
     /// Recharge ce qu'une autre application a pu modifier.
     fn watch_files(self: &Rc<Self>) {
         let trash = hdg_files_core::trash::TrashDir::home().files_dir();
@@ -304,7 +567,7 @@ impl State {
 }
 
 pub fn run() -> glib::ExitCode {
-    let app = adw::Application::builder()
+    let app = gio::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN)
         .build();
@@ -322,50 +585,55 @@ pub fn run() -> glib::ExitCode {
         let Ok(args) = <Args as clap::Parser>::try_parse_from(args) else {
             return glib::ExitCode::from(2);
         };
-        handle(app, &args, &line.cwd().unwrap_or_else(|| PathBuf::from("/")));
+        run_command(app, &args, &line.cwd().unwrap_or_else(|| PathBuf::from("/")));
         glib::ExitCode::SUCCESS
     });
     app.connect_shutdown(|_| {
         if let Some(state) = STATE.with_borrow(|s| s.clone()) {
             state.save_config();
+            state.bridge.take();
         }
     });
-    app.run()
+    let code = app.run();
+    let failed = STATE.with_borrow(|s| s.as_ref().is_some_and(|s| s.failed()));
+    if failed { glib::ExitCode::FAILURE } else { code }
 }
 
-fn startup(app: &adw::Application) {
+fn startup(app: &gio::Application) {
     glib::set_application_name("Fichiers");
-    gtk::Window::set_default_icon_name(APP_ID);
     let (config, problem) = Config::load();
     if let Some(problem) = problem {
         tracing::warn!("préférences illisibles, valeurs par défaut utilisées : {problem}");
     }
-    install_state(Some(app), app.upcast_ref(), config, Config::save);
-    actions::setup(app);
+    install_state(Some(app), Shell::Manager, config, Config::save);
     dbus::export(app);
 }
 
 /// Crée l'état partagé et suit les volumes et les signets.
 pub fn install_state(
-    app: Option<&adw::Application>,
-    actions: &gio::ActionMap,
+    app: Option<&gio::Application>,
+    shell: Shell,
     config: Config,
     persist: fn(&Config) -> std::io::Result<()>,
 ) {
-    theme::apply(&config);
     let state = Rc::new(State {
         app: app.cloned(),
-        actions: actions.clone(),
+        shell,
         config: RefCell::new(config),
         bookmarks: RefCell::new(bookmarks::load()),
         starred: RefCell::new(bookmarks::load_starred()),
         cut: RefCell::default(),
+        clipboard: Clipboard::default(),
         undo: RefCell::default(),
         redo: RefCell::default(),
         jobs: RefCell::default(),
         windows: RefCell::default(),
-        pages: RefCell::default(),
-        pickers: RefCell::default(),
+        active: Cell::new(0),
+        dialogs: RefCell::default(),
+        menu: RefCell::default(),
+        dragged: RefCell::default(),
+        preview: RefCell::default(),
+        sidebar: Sidebar::default(),
         thumbs: thumbs::Loader::new(),
         volumes: gio::VolumeMonitor::get(),
         trash_full: Cell::new(false),
@@ -373,9 +641,17 @@ pub fn install_state(
         save_pending: Cell::new(false),
         persist,
         monitors: RefCell::default(),
+        bridge: RefCell::default(),
+        hold: RefCell::default(),
+        next_id: Cell::new(0),
+        failed: Cell::new(false),
     });
     STATE.with_borrow_mut(|s| *s = Some(Rc::clone(&state)));
+    state.sidebar.build();
     state.watch_files();
+    if shell == Shell::Manager {
+        clipboard::watch();
+    }
     watch_volumes(&state.volumes);
 }
 
@@ -383,10 +659,7 @@ fn watch_volumes(monitor: &gio::VolumeMonitor) {
     monitor.connect_mount_added(|_, _| emit(&Event::Places));
     monitor.connect_mount_removed(|_, mount| {
         // Un onglet ouvert sur un volume retiré n'a plus rien à montrer.
-        let root = mount.root();
-        for page in state().pages.borrow().clone() {
-            page.leave(&root);
-        }
+        leave(&mount.root());
         emit(&Event::Places);
     });
     monitor.connect_mount_changed(|_, _| emit(&Event::Places));
@@ -395,7 +668,16 @@ fn watch_volumes(monitor: &gio::VolumeMonitor) {
     monitor.connect_volume_changed(|_, _| emit(&Event::Places));
 }
 
-fn handle(app: &adw::Application, args: &Args, cwd: &std::path::Path) {
+/// Ramène au dossier personnel les onglets ouverts sous `root`.
+pub fn leave(root: &gio::File) {
+    for window in state().windows() {
+        for page in window.pages() {
+            page.leave(root);
+        }
+    }
+}
+
+fn run_command(app: &gio::Application, args: &Args, cwd: &std::path::Path) {
     if args.quit {
         app.quit();
         return;
@@ -413,9 +695,8 @@ fn handle(app: &adw::Application, args: &Args, cwd: &std::path::Path) {
 pub fn open_locations(locations: &[Location], new_window: bool) {
     let state = state();
     if locations.is_empty() {
-        let existing = state.active_window().or_else(|| state.windows.borrow().last().cloned());
-        match existing {
-            Some(window) if !new_window => window.widget.present(),
+        match state.active_manager() {
+            Some(window) if !new_window => window.present(),
             _ => {
                 Window::open(Location::home(), &[]);
             }

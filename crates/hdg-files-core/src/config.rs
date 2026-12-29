@@ -31,7 +31,7 @@ pub enum Theme {
     /// Palette « Verre noir » de hdg-hyprland.
     #[default]
     VerreNoir,
-    /// Apparence Adwaita, claire ou sombre selon le système.
+    /// Tons neutres, clairs ou sombres selon le bureau.
     System,
 }
 
@@ -138,7 +138,7 @@ impl Config {
     }
 }
 
-/// `#rrggbb` strictement : la valeur est insérée dans une feuille de style.
+/// `#rrggbb` strictement : la valeur est insérée dans une image SVG.
 pub fn is_color(text: &str) -> bool {
     text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }

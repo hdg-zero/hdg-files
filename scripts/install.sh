@@ -9,6 +9,11 @@ prefix="$HOME/.local"
 destdir=""
 binary="$root/bin/hdg-files"
 [[ -e "$binary" ]] || binary="$root/target/release/hdg-files"
+ui="$root/ui"
+[[ -d "$ui" ]] || ui="$root/crates/hdg-files/ui"
+# Module natif : à côté de l'archive, ou construit par scripts/build-native.sh.
+modules="$root/qml"
+[[ -d "$modules" ]] || modules="$root/target/qml"
 uninstall=false
 
 usage() {
@@ -18,6 +23,7 @@ Usage : install.sh [options]
   --prefix DOSSIER   préfixe d'installation, par exemple /usr/local
   --destdir DOSSIER  racine temporaire, pour construire un paquet
   --binary FICHIER   programme à installer
+  --modules DOSSIER  module QML natif à installer
   --uninstall        retire les fichiers installés sous le préfixe
 EOF
 }
@@ -27,6 +33,7 @@ while [[ $# -gt 0 ]]; do
         --prefix) prefix="${2:?dossier attendu}"; shift 2 ;;
         --destdir) destdir="${2:?dossier attendu}"; shift 2 ;;
         --binary) binary="${2:?fichier attendu}"; shift 2 ;;
+        --modules) modules="${2:?dossier attendu}"; shift 2 ;;
         --uninstall) uninstall=true; shift ;;
         -h | --help) usage; exit 0 ;;
         *) echo "Option inconnue : $1" >&2; usage >&2; exit 2 ;;
@@ -35,6 +42,8 @@ done
 
 share="$destdir$prefix/share"
 bin="$destdir$prefix/bin/hdg-files"
+data="$share/hdg-files"
+library="$destdir$prefix/lib/hdg-files"
 desktop="$share/applications/$id.desktop"
 service="$share/dbus-1/services/$id.service"
 icon="$share/icons/hicolor/scalable/apps/$id.svg"
@@ -49,9 +58,16 @@ portal_unit="$units/hdg-files-portal.service"
 
 if $uninstall; then
     rm -fv -- "$bin" "$desktop" "$service" "$icon" "$metainfo" "$portal" "$portal_service" "$portal_unit"
+    rm -rf -- "$data" "$library"
 else
     [[ -x "$binary" ]] || { echo "Erreur : $binary absent, lancez « cargo build --release »" >&2; exit 1; }
+    [[ -e "$modules/HdgFiles/qmldir" ]] || { echo "Erreur : module natif absent, lancez « scripts/build-native.sh »" >&2; exit 1; }
     install -Dm755 "$binary" "$bin"
+    # Un fichier retiré de cette version ne doit pas survivre à la mise à jour.
+    rm -rf -- "$data" "$library"
+    (cd "$ui" && find . -type f -exec install -Dm644 {} "$data/ui/{}" \;)
+    install -Dm644 -t "$library/qml/HdgFiles" "$modules"/HdgFiles/{qmldir,*.qmltypes}
+    install -Dm755 -t "$library/qml/HdgFiles" "$modules"/HdgFiles/*.so
     install -Dm644 "$root/packaging/arch/$id.desktop" "$desktop"
     install -Dm644 "$root/packaging/arch/$id.svg" "$icon"
     install -Dm644 "$root/packaging/arch/$id.metainfo.xml" "$metainfo"

@@ -23,7 +23,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Installer les dépendances de construction
-        run: pacman -Syu --noconfirm --needed git rust gtk4 libadwaita gvfs shared-mime-info
+        run: |
+          pacman -Syu --noconfirm --needed \
+          cmake git glib2 inter-font libarchive qt6-declarative qt6-svg quickshell rust \
+          shared-mime-info ttf-jetbrains-mono-nerd wayland-protocols
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

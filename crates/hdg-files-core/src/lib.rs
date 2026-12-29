@@ -4,7 +4,7 @@
 //! manipulent de la même façon. Les fichiers locaux suivent des chemins plus rapides et plus
 //! sûrs (reflink, `copy_file_range`, `renameat2`), voir [`ops`].
 //!
-//! Aucune fonction n'appelle GTK : les appels bloquants se font dans un thread de travail et
+//! Aucune fonction ne connaît l'interface : les appels bloquants se font dans un thread de travail et
 //! l'interface est prévenue par des traits ou des fermetures.
 
 #![forbid(unsafe_code)]

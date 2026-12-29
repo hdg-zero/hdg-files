@@ -4,13 +4,13 @@
 #
 #   scripts/test-portal.sh [programme [scénario…]]     par défaut target/debug/hdg-files
 #
-# Demande sway, wtype, xdg-desktop-portal et PyGObject (python3-gi, python-gobject).
+# Demande quickshell, sway, wtype, xdg-desktop-portal et PyGObject (python3-gi, python-gobject).
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 binary="$(realpath "${1:-target/debug/hdg-files}")"
-[[ -x "$binary" ]] || { echo "Erreur : $binary absent, lancez « cargo build »" >&2; exit 1; }
-for tool in sway swaymsg wtype dbus-run-session; do
+[[ -x "$binary" ]] || { echo "Erreur : $binary absent, lancez « cargo build » et « scripts/build-native.sh »" >&2; exit 1; }
+for tool in quickshell sway swaymsg wtype dbus-run-session; do
     command -v "$tool" > /dev/null || { echo "Erreur : $tool absent" >&2; exit 1; }
 done
 
@@ -34,11 +34,13 @@ scripts/install.sh --prefix "$HOME/.local" --binary "$binary" > /dev/null
 export PATH="$HOME/.local/bin:$PATH"
 
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
-export GSK_RENDERER=cairo GTK_A11Y=none HDG_FILES_PORTAL_IDLE=3
+export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software HDG_FILES_PORTAL_IDLE=3 HDG_FILES_LOG=info
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
 printf '%s\n' 'output HEADLESS-1 resolution 1100x760' 'default_border none' 'xwayland disable' \
     > "$work/sway.conf"
-sway --config "$work/sway.conf" > "$work/sway.log" 2>&1 &
+# Le paquet donne à sway une capacité que les conteneurs refusent ; une copie ne l'a pas.
+cp -- "$(command -v sway)" "$work/sway"
+"$work/sway" --config "$work/sway.conf" > "$work/sway.log" 2>&1 &
 sway_pid=$!
 for _ in {1..100}; do
     SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -name 'sway-ipc.*' -print -quit)"
@@ -54,3 +56,9 @@ dbus-run-session -- "${PYTHON:-/usr/bin/python3}" scripts/test-portal.py "${@:2}
     tail -n 40 "$work/journal" >&2
     exit 1
 }
+
+# Une erreur QML n'arrête pas la fenêtre : elle ne se voit que dans le journal.
+if grep -E 'TypeError|ReferenceError|Unable to assign|[Bb]inding loop|Failed to load|demande refusée' "$work/journal" >&2; then
+    echo "Erreur : l'interface a signalé une erreur" >&2
+    exit 1
+fi

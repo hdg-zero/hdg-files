@@ -1,53 +1,23 @@
-//! Fenêtre : barre latérale, barre d'outils, recherche et onglets.
+//! Fenêtre : onglets, navigation et recherche. Son affichage est décrit en entier à chaque
+//! changement ; l'interface n'en garde rien.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use adw::prelude::*;
-use gtk::{gio, glib};
-use hdg_files_core::config::View;
 use hdg_files_core::search::{Category, Query};
+use serde_json::json;
 
-use crate::app::{self, Event};
-use crate::host::{self, Host};
 use crate::location::Location;
 use crate::page::Page;
-use crate::pathbar::PathBar;
-use crate::sidebar::Sidebar;
-use crate::{actions, menus};
+use crate::portal::Picker;
+use crate::{actions, app, pathbar};
 
 const SEARCH_DELAY: Duration = Duration::from_millis(180);
 /// Onglets fermés que l'on peut rouvrir.
 const MAX_CLOSED: usize = 20;
 
-pub struct Window {
-    pub widget: adw::ApplicationWindow,
-    toasts: adw::ToastOverlay,
-    last_toast: RefCell<Option<adw::Toast>>,
-    split: adw::OverlaySplitView,
-    tabs: adw::TabView,
-    pages: RefCell<Vec<(adw::TabPage, Rc<Page>)>>,
-    closed: RefCell<Vec<Location>>,
-    path_bar: Rc<PathBar>,
-    sidebar: Rc<Sidebar>,
-    title: gtk::Stack,
-    menu_button: gtk::MenuButton,
-    view_button: adw::SplitButton,
-    trash_bar: gtk::Revealer,
-
-    search_toggle: gtk::ToggleButton,
-    search_entry: gtk::SearchEntry,
-    search_content: gtk::Switch,
-    search_category: gtk::DropDown,
-    search_date: gtk::DropDown,
-    search_timer: RefCell<Option<glib::SourceId>>,
-    /// Vrai pendant que l'état de la recherche est recopié depuis l'onglet affiché.
-    syncing: Cell<bool>,
-    pub actions: gio::SimpleActionGroup,
-}
-
-const DATES: [(&str, i64); 5] = [
+pub const DATES: [(&str, i64); 5] = [
     ("Toutes les dates", 0),
     ("Dernières 24 heures", 1),
     ("7 derniers jours", 7),
@@ -55,13 +25,21 @@ const DATES: [(&str, i64); 5] = [
     ("12 derniers mois", 365),
 ];
 
-fn icon_button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {
-    gtk::Button::builder()
-        .icon_name(icon)
-        .tooltip_text(tooltip)
-        .action_name(action)
-        .focus_on_click(false)
-        .build()
+pub struct Window {
+    pub id: u64,
+    this: Weak<Self>,
+    pages: RefCell<Vec<Rc<Page>>>,
+    current: Cell<u64>,
+    closed: RefCell<Vec<Location>>,
+    /// La zone de recherche est ouverte.
+    searching: Cell<bool>,
+    search_timer: RefCell<Option<glib::SourceId>>,
+    dirty: Cell<bool>,
+    /// Dernière description envoyée : la répéter ferait redessiner pour rien.
+    shown: RefCell<String>,
+    size: Cell<(i32, i32, bool)>,
+    /// Présent si la fenêtre choisit des fichiers. Elle n'en modifie alors aucun.
+    picker: Option<Rc<Picker>>,
 }
 
 impl Window {
@@ -71,689 +49,486 @@ impl Window {
         if !select.is_empty() {
             page.go_and_select(location, select.to_vec());
         }
-        window.widget.present();
+        app::state().add_window(Rc::clone(&window));
         window
     }
 
-    /// Fenêtre sans onglet, pour en recevoir un d'une autre fenêtre.
     fn empty() -> Rc<Self> {
         let state = app::state();
-        let config = state.config.borrow().clone();
+        let config = state.config.borrow();
+        Self::build(None, (config.window_width, config.window_height, config.maximized))
+    }
 
-        let path_bar = PathBar::new();
-        let search_entry = gtk::SearchEntry::builder()
-            .placeholder_text("Rechercher dans ce dossier")
-            .hexpand(true)
-            .search_delay(0)
-            .build();
-        search_entry.set_width_chars(6);
-        let labels: Vec<&str> = Category::ALL.iter().map(|(_, l)| *l).collect();
-        let search_category = gtk::DropDown::from_strings(&labels);
-        let labels: Vec<&str> = DATES.iter().map(|(l, _)| *l).collect();
-        let search_date = gtk::DropDown::from_strings(&labels);
-        let search_content = gtk::Switch::builder().valign(gtk::Align::Center).build();
-        let filter = filter_button(&search_category, &search_date, &search_content);
-        let search_box = gtk::Box::builder().css_classes(["linked"]).hexpand(true).build();
-        search_box.append(&search_entry);
-        search_box.append(&filter);
+    pub fn for_picker(picker: Rc<Picker>, size: (i32, i32)) -> Rc<Self> {
+        Self::build(Some(picker), (size.0, size.1, false))
+    }
 
-        let title = gtk::Stack::builder()
-            .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(120)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .build();
-        title.add_named(&path_bar.widget, Some("path"));
-        title.add_named(&search_box, Some("search"));
-
-        let menu_button = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .tooltip_text("Menu principal")
-            .primary(true)
-            .build();
-        let sidebar = Sidebar::new();
-        let sidebar_header =
-            adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Fichiers", "")).build();
-        sidebar_header.pack_end(&menu_button);
-        let sidebar_view = adw::ToolbarView::builder().content(&sidebar.widget).build();
-        sidebar_view.add_top_bar(&sidebar_header);
-        sidebar_view.add_bottom_bar(&sidebar.jobs);
-
-        let search_toggle = gtk::ToggleButton::builder()
-            .icon_name("system-search-symbolic")
-            .tooltip_text("Rechercher (Ctrl+F)")
-            .focus_on_click(false)
-            .build();
-        let view_button = adw::SplitButton::builder()
-            .menu_model(&menus::view())
-            .action_name("win.toggle-view")
-            .dropdown_tooltip("Tri et affichage")
-            .build();
-        let show_sidebar = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-symbolic")
-            .tooltip_text("Barre latérale (F9)")
-            .focus_on_click(false)
-            .build();
-        let header = adw::HeaderBar::builder().title_widget(&title).build();
-        header.set_centering_policy(adw::CenteringPolicy::Loose);
-        header.pack_start(&show_sidebar);
-        header.pack_start(&icon_button(
-            "go-previous-symbolic",
-            "Précédent (Alt+Gauche)",
-            "win.go-back",
-        ));
-        let forward = icon_button("go-next-symbolic", "Suivant (Alt+Droite)", "win.go-forward");
-        header.pack_start(&forward);
-        header.pack_end(&view_button);
-        header.pack_end(&search_toggle);
-
-        let tabs = adw::TabView::new();
-        let tab_bar = adw::TabBar::builder().view(&tabs).build();
-        let trash_bar = trash_bar();
-        let content = adw::ToolbarView::builder().content(&tabs).build();
-        content.add_top_bar(&header);
-        content.add_top_bar(&tab_bar);
-        content.add_top_bar(&trash_bar);
-
-        let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_view)
-            .content(&content)
-            .min_sidebar_width(190.0)
-            .max_sidebar_width(270.0)
-            .sidebar_width_fraction(0.21)
-            .show_sidebar(config.show_sidebar)
-            .build();
-        split
-            .bind_property("show-sidebar", &show_sidebar, "active")
-            .sync_create()
-            .bidirectional()
-            .build();
-        let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&split));
-
-        let widget = adw::ApplicationWindow::builder()
-            .title("Fichiers")
-            .content(&toasts)
-            .default_width(config.window_width)
-            .default_height(config.window_height)
-            .maximized(config.maximized)
-            .width_request(360)
-            .height_request(294)
-            .build();
-        widget.set_application(state.app.as_ref());
-        // Tuile étroite dans Hyprland : la barre latérale passe par-dessus le contenu.
-        // Une seule règle s'applique à la fois : la plus étroite reprend donc les autres.
-        for (width, tiny) in [(682.0, false), (480.0, true)] {
-            let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-                adw::BreakpointConditionLengthType::MaxWidth,
-                width,
-                adw::LengthUnit::Sp,
-            ));
-            narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-            narrow.add_setter(&forward, "visible", Some(&false.to_value()));
-            if tiny {
-                narrow.add_setter(&view_button, "visible", Some(&false.to_value()));
-                narrow.add_setter(&header, "decoration-layout", Some(&":close".to_value()));
-            }
-            widget.add_breakpoint(narrow);
-        }
-
-        let window = Rc::new(Self {
-            widget,
-            toasts,
-            last_toast: RefCell::default(),
-            split,
-            tabs,
+    fn build(picker: Option<Rc<Picker>>, size: (i32, i32, bool)) -> Rc<Self> {
+        let id = app::new_id();
+        Rc::new_cyclic(|this| Self {
+            id,
+            this: this.clone(),
             pages: RefCell::default(),
+            current: Cell::new(0),
             closed: RefCell::default(),
-            path_bar,
-            sidebar,
-            title,
-            menu_button,
-            view_button,
-            trash_bar,
-            search_toggle,
-            search_entry,
-            search_content,
-            search_category,
-            search_date,
+            searching: Cell::new(false),
             search_timer: RefCell::default(),
-            syncing: Cell::new(false),
-            actions: gio::SimpleActionGroup::new(),
-        });
-        let host: Rc<dyn Host> = Rc::clone(&window) as _;
-        window.path_bar.set_host(&host);
-        window.sidebar.set_host(&host);
-        actions::add_to_window(&window);
-        window.connect();
-        window.on_event(&Event::Config);
-        window.on_event(&Event::Undo);
-        window.on_event(&Event::Jobs);
-        state.windows.borrow_mut().push(Rc::clone(&window));
-        window
+            dirty: Cell::new(false),
+            shown: RefCell::default(),
+            size: Cell::new(size),
+            picker,
+        })
     }
 
-    fn connect(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        host::keep_focus(&self.widget, {
-            let weak = Rc::downgrade(self);
-            move || {
-                if let Some(page) = weak.upgrade().and_then(|window| window.page()) {
-                    page.focus();
-                }
-            }
-        });
-        self.widget.connect_close_request(glib::clone!(
-            #[strong]
-            weak,
-            move |widget| {
-                if let Some(window) = weak.upgrade() {
-                    window.remember_geometry(widget);
-                    for (_, page) in window.pages.take() {
-                        page.close();
-                    }
-                    app::state().windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, &window));
-                }
-                glib::Propagation::Proceed
-            }
-        ));
-
-        self.tabs.connect_selected_page_notify(glib::clone!(
-            #[strong]
-            weak,
-            move |_| {
-                if let Some(window) = weak.upgrade()
-                    && let Some(page) = window.page()
-                {
-                    window.page_changed(&page);
-                }
-            }
-        ));
-        self.tabs.connect_close_page(glib::clone!(
-            #[strong]
-            weak,
-            move |tabs, tab| {
-                if let Some(window) = weak.upgrade() {
-                    window.forget_tab(tab);
-                }
-                tabs.close_page_finish(tab, true);
-                glib::Propagation::Stop
-            }
-        ));
-        // Onglet détaché vers une nouvelle fenêtre, ou déposé dans celle-ci.
-        self.tabs.connect_create_window(|_| Some(Window::empty_presented().tabs.clone()));
-        self.tabs.connect_page_attached(glib::clone!(
-            #[strong]
-            weak,
-            move |_, tab, _| {
-                let Some(window) = weak.upgrade() else { return };
-                let child = tab.child();
-                let page = app::state()
-                    .pages
-                    .borrow()
-                    .iter()
-                    .find(|p| *p.root.upcast_ref::<gtk::Widget>() == child)
-                    .cloned();
-                if let Some(page) = page {
-                    page.set_host(&(Rc::clone(&window) as _));
-                    window.pages.borrow_mut().push((tab.clone(), page));
-                }
-            }
-        ));
-        self.tabs.connect_page_detached(glib::clone!(
-            #[strong]
-            weak,
-            move |tabs, tab, _| {
-                let Some(window) = weak.upgrade() else { return };
-                window.pages.borrow_mut().retain(|(t, _)| t != tab);
-                if tabs.n_pages() == 0 {
-                    // Au tour suivant : l'onglet est peut-être en train de rejoindre une fenêtre.
-                    let widget = window.widget.clone();
-                    glib::idle_add_local_once(move || widget.close());
-                }
-            }
-        ));
-
-        self.split.connect_collapsed_notify(glib::clone!(
-            #[strong]
-            weak,
-            move |split| {
-                if let Some(window) = weak.upgrade() {
-                    for (_, page) in window.pages.borrow().iter() {
-                        page.set_narrow(split.is_collapsed());
-                    }
-                }
-            }
-        ));
-        self.split.connect_show_sidebar_notify(|split| {
-            // En mode étroit la barre s'ouvre et se ferme à chaque usage : ce n'est pas un choix.
-            if !split.is_collapsed() {
-                let shown = split.shows_sidebar();
-                app::state().update_config(|c| c.show_sidebar = shown);
-            }
-        });
-        self.connect_search();
+    pub fn picker(&self) -> Option<Rc<Picker>> {
+        self.picker.clone()
     }
 
-    fn empty_presented() -> Rc<Self> {
-        let window = Self::empty();
-        window.widget.present();
-        window
+    /// Seule une fenêtre du gestionnaire modifie des fichiers.
+    pub fn is_manager(&self) -> bool {
+        self.picker.is_none()
     }
 
-    fn remember_geometry(&self, widget: &adw::ApplicationWindow) {
-        let (width, height) = widget.default_size();
-        let maximized = widget.is_maximized();
-        app::state().update_config(|config| {
-            config.maximized = maximized;
-            if !maximized {
-                config.window_width = width;
-                config.window_height = height;
-            }
-        });
+    // ── Cycle de vie ──────────────────────────────────────────────────────────────────────────
+
+    /// Ce qu'il faut pour créer la fenêtre, avant tout contenu.
+    pub fn frame(&self) -> serde_json::Value {
+        let (width, height, maximized) = self.size.get();
+        json!({
+            "id": self.id,
+            "manager": self.is_manager(),
+            "width": width,
+            "height": height,
+            "maximized": maximized,
+            "foreign": self.picker.as_ref().map(|p| p.foreign_parent.clone()).unwrap_or_default(),
+            "owner": self.picker.as_ref().and_then(|p| p.owner),
+        })
+    }
+
+    pub fn present(&self) {
+        app::send(&json!({ "type": "present", "window": self.id }));
+    }
+
+    /// Met le clavier sur un élément : `view`, `path`, `search` ou `name`.
+    pub fn focus(&self, target: &str, text: Option<&str>) {
+        app::send(&json!({
+            "type": "focus", "window": self.id, "target": target, "text": text,
+        }));
+    }
+
+    /// Demande à l'interface de fermer la fenêtre : elle seule en connaît les dimensions.
+    pub fn ask_close(&self) {
+        app::send(&json!({ "type": "close", "window": self.id }));
+    }
+
+    pub fn resized(&self, width: i32, height: i32, maximized: bool) {
+        // Agrandie, la fenêtre garde en mémoire sa taille ordinaire.
+        let (old_width, old_height, _) = self.size.get();
+        let (width, height) = if maximized || width <= 0 || height <= 0 {
+            (old_width, old_height)
+        } else {
+            (width, height)
+        };
+        self.size.set((width, height, maximized));
+        if self.is_manager() {
+            app::state().update_config(|config| {
+                (config.window_width, config.window_height) = (width, height);
+                config.maximized = maximized;
+            });
+        }
+    }
+
+    pub fn closed_by_user(&self) {
+        match &self.picker {
+            Some(picker) => picker.cancel(),
+            None => self.close(),
+        }
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        (self.size.get().0, self.size.get().1)
+    }
+
+    pub fn close(&self) {
+        if let Some(timer) = self.search_timer.take() {
+            timer.remove();
+        }
+        for page in self.pages.take() {
+            page.close();
+        }
+        crate::dialogs::window_closed(self.id);
+        crate::preview::window_closed(self.id);
+        app::state().remove_window(self.id);
     }
 
     // ── Onglets ───────────────────────────────────────────────────────────────────────────────
 
-    pub fn page(&self) -> Option<Rc<Page>> {
-        let selected = self.tabs.selected_page()?;
-        self.pages.borrow().iter().find(|(t, _)| *t == selected).map(|(_, p)| Rc::clone(p))
+    pub fn pages(&self) -> Vec<Rc<Page>> {
+        self.pages.borrow().clone()
     }
 
-    pub fn add_tab(self: &Rc<Self>, location: Location, focus: bool) -> Rc<Page> {
-        let page = Page::new(&(Rc::clone(self) as _), location);
-        let tab = self.tabs.add_page(&page.root, self.tabs.selected_page().as_ref());
-        tab.set_title(&page.title());
-        if focus {
-            self.tabs.set_selected_page(&tab);
-            page.focus();
+    pub fn page_by_id(&self, id: u64) -> Option<Rc<Page>> {
+        self.pages.borrow().iter().find(|p| p.id == id).cloned()
+    }
+
+    pub fn page(&self) -> Option<Rc<Page>> {
+        self.page_by_id(self.current.get())
+    }
+
+    pub fn is_current(&self, page: u64) -> bool {
+        self.current.get() == page
+    }
+
+    pub fn add_page(&self, page: Rc<Page>, focus: bool) {
+        page.set_window(&self.this);
+        let mut pages = self.pages.borrow_mut();
+        let after = pages.iter().position(|p| p.id == self.current.get()).map_or(0, |i| i + 1);
+        let id = page.id;
+        pages.insert(after, Rc::clone(&page));
+        let shown = focus || pages.len() == 1;
+        if shown {
+            self.current.set(id);
         }
-        self.page_changed(&page);
+        drop(pages);
+        self.touch();
+        if shown {
+            page.publish_all();
+        }
+    }
+
+    pub fn add_tab(&self, location: Location, focus: bool) -> Rc<Page> {
+        let page = Page::new(location, None);
+        self.add_page(Rc::clone(&page), focus);
+        if focus {
+            self.leave_search();
+            self.focus("view", None);
+        }
         page
     }
 
-    pub fn close_tab(&self) {
-        if let Some(tab) = self.tabs.selected_page() {
-            self.tabs.close_page(&tab);
+    pub fn close_tab(&self, id: u64) {
+        let Some(page) = self.take_page(id) else { return };
+        let mut closed = self.closed.borrow_mut();
+        closed.push(page.location());
+        if closed.len() > MAX_CLOSED {
+            closed.remove(0);
         }
+        drop(closed);
+        page.close();
+        self.after_removal();
     }
 
-    fn forget_tab(&self, tab: &adw::TabPage) {
-        let page = self.pages.borrow().iter().find(|(t, _)| t == tab).map(|(_, p)| Rc::clone(p));
-        if let Some(page) = page {
-            let mut closed = self.closed.borrow_mut();
-            closed.push(page.location());
-            if closed.len() > MAX_CLOSED {
-                closed.remove(0);
+    pub fn close_current_tab(&self) {
+        self.close_tab(self.current.get());
+    }
+
+    /// Retire un onglet sans le fermer. Son voisin prend sa place.
+    fn take_page(&self, id: u64) -> Option<Rc<Page>> {
+        let mut pages = self.pages.borrow_mut();
+        let index = pages.iter().position(|p| p.id == id)?;
+        let page = pages.remove(index);
+        if self.current.get() == id
+            && let Some(next) = pages.get(index).or_else(|| pages.last())
+        {
+            self.current.set(next.id);
+        }
+        Some(page)
+    }
+
+    fn after_removal(&self) {
+        if self.pages.borrow().is_empty() {
+            self.ask_close();
+        } else {
+            self.leave_search();
+            self.page_changed();
+            if let Some(page) = self.page() {
+                page.publish_all();
             }
-            page.close();
         }
     }
 
-    pub fn reopen_tab(self: &Rc<Self>) {
+    pub fn move_tab(id: u64, to: &Rc<Self>, index: usize) {
+        if !to.is_manager() {
+            return;
+        }
+        let from = app::state().windows().into_iter().find(|w| w.page_by_id(id).is_some());
+        let Some(from) = from else { return };
+        let Some(page) = from.take_page(id) else { return };
+        page.set_window(&to.this);
+        let mut pages = to.pages.borrow_mut();
+        let index = index.min(pages.len());
+        pages.insert(index, Rc::clone(&page));
+        drop(pages);
+        to.current.set(id);
+        to.leave_search();
+        to.page_changed();
+        page.publish_all();
+        if from.id != to.id {
+            from.after_removal();
+        }
+    }
+
+    /// Un onglet lâché hors des fenêtres en ouvre une nouvelle.
+    pub fn detach_tab(id: u64) {
+        let from = app::state().windows().into_iter().find(|w| w.page_by_id(id).is_some());
+        if !from.is_some_and(|w| w.is_manager() && w.pages.borrow().len() > 1) {
+            return;
+        }
+        let window = Self::empty();
+        app::state().add_window(Rc::clone(&window));
+        Self::move_tab(id, &window, 0);
+    }
+
+    pub fn reopen_tab(&self) {
         let last = self.closed.borrow_mut().pop();
         if let Some(location) = last {
             self.add_tab(location, true);
         }
     }
 
-    pub fn next_tab(&self, forward: bool) {
-        let moved =
-            if forward { self.tabs.select_next_page() } else { self.tabs.select_previous_page() };
-        let count = self.tabs.n_pages();
-        if !moved && count > 1 {
-            self.tabs.set_selected_page(&self.tabs.nth_page(if forward { 0 } else { count - 1 }));
+    pub fn next_tab(&self, offset: isize) {
+        let next = {
+            let pages = self.pages.borrow();
+            let count = pages.len() as isize;
+            let Some(index) = pages.iter().position(|p| p.id == self.current.get()) else { return };
+            pages[(index as isize + offset).rem_euclid(count) as usize].id
+        };
+        self.select(next);
+    }
+
+    pub fn select_nth(&self, index: usize) {
+        let id = self.pages.borrow().get(index).map(|p| p.id);
+        if let Some(id) = id {
+            self.select(id);
         }
     }
 
-    pub fn select_tab(&self, index: i32) {
-        if index < self.tabs.n_pages() {
-            self.tabs.set_selected_page(&self.tabs.nth_page(index));
+    pub fn select(&self, id: u64) {
+        let Some(page) = self.page_by_id(id) else { return };
+        if self.current.replace(id) != id {
+            self.leave_search();
+            self.page_changed();
+            page.publish_all();
         }
+        self.focus("view", None);
     }
 
     // ── Navigation ────────────────────────────────────────────────────────────────────────────
 
-    pub fn go(self: &Rc<Self>, location: Location) {
-        if let Some(page) = self.page() {
-            page.go(location);
-            page.focus();
-        }
-        if self.split.is_collapsed() {
-            self.split.set_show_sidebar(false);
-        }
-    }
-
-    pub fn toggle_sidebar(&self) {
-        self.split.set_show_sidebar(!self.split.shows_sidebar());
-    }
-
-    /// Met à jour titre, chemin et boutons quand un onglet change d'emplacement.
-    pub fn page_changed(self: &Rc<Self>, page: &Rc<Page>) {
-        page.set_narrow(self.split.is_collapsed());
-        for (tab, other) in &*self.pages.borrow() {
-            if Rc::ptr_eq(other, page) {
-                tab.set_title(&page.title());
-                tab.set_icon(Some(&gio::ThemedIcon::new(page.location().icon())));
-                tab.set_tooltip(&glib::markup_escape_text(&page.location().text()));
-            }
-        }
-        if !self.page().is_some_and(|p| Rc::ptr_eq(&p, page)) {
+    pub fn go(&self, location: Location) {
+        if self.picker.is_some() && location == Location::Trash {
+            self.toast("La corbeille n'est pas accessible depuis le sélecteur");
             return;
         }
-        let location = page.location();
-        self.widget.set_title(Some(&page.title()));
-        self.path_bar.show(&location);
-        self.sidebar.select(&location);
-        self.trash_bar.set_reveal_child(location == Location::Trash && !page.is_searching());
-        if !page.is_searching() && self.search_toggle.is_active() {
-            self.syncing.set(true);
-            self.search_toggle.set_active(false);
-            self.search_entry.set_text("");
-            self.title.set_visible_child_name("path");
-            self.syncing.set(false);
-        }
-        self.search_entry.set_key_capture_widget(Some(&page.root));
-        self.update_actions();
-    }
-
-    fn update_actions(self: &Rc<Self>) {
         if let Some(page) = self.page() {
-            actions::update(self, &page);
+            page.go(location);
+            self.focus("view", None);
+        }
+        // Dans une tuile étroite, la barre latérale couvre les fichiers.
+        app::send(&json!({ "type": "fold", "window": self.id }));
+    }
+
+    pub fn open_segment(&self, index: usize) {
+        let target = self.page().and_then(|p| {
+            pathbar::segments(&p.location()).into_iter().nth(index).map(|s| s.location)
+        });
+        if let Some(location) = target {
+            self.go(location);
         }
     }
 
-    pub fn on_event(self: &Rc<Self>, event: &Event) {
-        match event {
-            Event::Config => {
-                let (icon, tooltip) = match app::state().config.borrow().view {
-                    View::Grid => ("view-list-symbolic", "Afficher en liste (Ctrl+1)"),
-                    View::List => ("view-grid-symbolic", "Afficher en grille (Ctrl+2)"),
-                };
-                self.view_button.set_icon_name(icon);
-                self.view_button.set_tooltip_text(Some(tooltip));
-            }
-            Event::Places => {
-                self.sidebar.rebuild();
-                self.update_actions();
-            }
-            Event::TrashIcon => self.sidebar.rebuild(),
-            Event::Undo => {
-                self.menu_button.set_menu_model(Some(&menus::main()));
-                self.update_actions();
-            }
-            Event::Jobs => self.sidebar.update_jobs(),
-            Event::Clipboard | Event::Files { .. } => {}
+    fn cwd(&self) -> std::path::PathBuf {
+        self.page().and_then(|p| p.location().path()).unwrap_or_else(glib::home_dir)
+    }
+
+    pub fn submit_path(&self, text: &str) {
+        if !text.trim().is_empty() {
+            self.go(Location::parse(text, &self.cwd()));
         }
     }
 
+    /// Complète le dernier nom avec les dossiers existants, comme un shell.
+    pub fn complete_path(&self, text: String) {
+        let (cwd, id) = (self.cwd(), self.id);
+        glib::spawn_future_local(async move {
+            let typed = text.clone();
+            // Lecture à part : le dossier peut être sur un disque endormi.
+            let completed =
+                gio::spawn_blocking(move || pathbar::complete(&typed, &cwd)).await.ok().flatten();
+            app::send(&json!({
+                "type": "completed", "window": id, "typed": text, "text": completed,
+            }));
+        });
+    }
+
+    /// Un onglet a changé d'emplacement : la recherche en cours n'a plus d'objet.
+    pub fn location_changed(&self, page: u64) {
+        if page == self.current.get() {
+            self.leave_search();
+            self.page_changed();
+        } else {
+            self.touch();
+        }
+    }
+
+    /// L'onglet affiché a changé.
+    pub fn page_changed(&self) {
+        if let Some(picker) = &self.picker {
+            picker.page_changed();
+        }
+        self.touch();
+    }
+
+    pub fn selection_changed(&self) {
+        if let (Some(picker), Some(page)) = (&self.picker, self.page()) {
+            picker.fill_name(&page);
+        }
+        self.touch();
+    }
+
+    // ── Affichage ─────────────────────────────────────────────────────────────────────────────
+
+    /// Demande une nouvelle description, envoyée au prochain tour.
+    pub fn touch(&self) {
+        if self.dirty.replace(true) {
+            return;
+        }
+        let this = self.this.clone();
+        glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+            if let Some(window) = this.upgrade()
+                && window.dirty.get()
+            {
+                window.dirty.set(false);
+                let text = window.describe().to_string();
+                if *window.shown.borrow() != text {
+                    window.publish();
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    pub fn publish(&self) {
+        let view = self.describe();
+        self.shown.replace(view.to_string());
+        app::send(&view);
+    }
+
+    fn describe(&self) -> serde_json::Value {
+        let Some(page) = self.page() else { return serde_json::Value::Null };
+        let location = page.location();
+        let tabs: Vec<_> = self
+            .pages
+            .borrow()
+            .iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "title": p.title(),
+                    "icon": p.location().icon(),
+                    "tip": p.location().text(),
+                })
+            })
+            .collect();
+        let segments: Vec<_> = pathbar::segments(&location)
+            .iter()
+            .map(|s| json!({ "title": s.title, "icon": s.icon, "tip": s.location.text() }))
+            .collect();
+        json!({
+            "type": "window",
+            "id": self.id,
+            "title": self.picker.as_ref().map_or_else(|| page.title(), |p| p.title()),
+            "page": page.id,
+            "tabs": tabs,
+            "segments": segments,
+            "address": location.text(),
+            "place": location.title(),
+            "selected": app::state().sidebar.selected(&location),
+            "trash": location == Location::Trash && !page.is_searching(),
+            "searching": self.searching.get(),
+            "disabled": actions::disabled(self, &page),
+            "picker": self.picker.as_ref().map(|p| p.describe(self, &page)),
+        })
+    }
+
+    /// Un message chasse le précédent : une file d'attente afficherait des nouvelles périmées.
     pub fn toast(&self, text: &str) {
-        self.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).build());
+        self.toast_undo(text, false);
     }
 
     /// Message de fin d'opération, avec un bouton d'annulation.
     pub fn toast_undo(&self, text: &str, undo: bool) {
-        let toast = adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(5).build();
-        if undo {
-            toast.set_button_label(Some("Annuler"));
-            toast.set_action_name(Some("win.undo"));
-        }
-        self.add_toast(toast);
-    }
-
-    /// Un message chasse le précédent : une file d'attente afficherait des nouvelles périmées.
-    fn add_toast(&self, toast: adw::Toast) {
-        if let Some(old) = self.last_toast.replace(Some(toast.clone())) {
-            old.dismiss();
-        }
-        self.toasts.add_toast(toast);
+        app::send(&json!({ "type": "toast", "window": self.id, "text": text, "undo": undo }));
     }
 
     // ── Recherche ─────────────────────────────────────────────────────────────────────────────
 
-    fn connect_search(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        self.search_toggle.connect_toggled(glib::clone!(
-            #[strong]
-            weak,
-            move |toggle| {
-                let Some(window) = weak.upgrade() else { return };
-                if window.syncing.get() {
-                    return;
-                }
-                if toggle.is_active() {
-                    window.open_search();
-                } else {
-                    window.close_search();
-                }
-            }
-        ));
-        self.search_entry.connect_search_changed(glib::clone!(
-            #[strong]
-            weak,
-            move |_| {
-                if let Some(window) = weak.upgrade() {
-                    window.search_later();
-                }
-            }
-        ));
-        self.search_entry.connect_search_started(glib::clone!(
-            #[strong]
-            weak,
-            move |_| {
-                // Frappe directe dans la vue.
-                if let Some(window) = weak.upgrade() {
-                    window.search_toggle.set_active(true);
-                }
-            }
-        ));
-        self.search_entry.connect_stop_search(glib::clone!(
-            #[strong]
-            weak,
-            move |_| {
-                if let Some(window) = weak.upgrade() {
-                    window.search_toggle.set_active(false);
-                }
-            }
-        ));
-        self.search_entry.connect_activate(glib::clone!(
-            #[strong]
-            weak,
-            move |_| {
-                // Entrée passe aux résultats ; une seconde ouvre le premier.
-                if let Some(page) = weak.upgrade().and_then(|w| w.page()) {
-                    if page.selection.selection().is_empty() {
-                        page.selection.select_item(0, true);
-                    }
-                    page.focus();
-                }
-            }
-        ));
-        let changed = move || {
-            if let Some(window) = weak.upgrade() {
-                window.search_later();
-            }
-        };
-        self.search_category.connect_selected_notify(glib::clone!(
-            #[strong]
-            changed,
-            move |_| changed()
-        ));
-        self.search_date.connect_selected_notify(glib::clone!(
-            #[strong]
-            changed,
-            move |_| changed()
-        ));
-        self.search_content.connect_active_notify(move |_| changed());
+    pub fn open_search(&self) {
+        self.searching.set(true);
+        self.touch();
     }
 
-    fn open_search(&self) {
-        self.title.set_visible_child_name("search");
-        let place = self.page().map(|p| p.location().title()).unwrap_or_default();
-        self.search_entry.set_placeholder_text(Some(&format!("Rechercher dans « {place} »")));
-        self.search_entry.grab_focus();
-    }
-
-    fn close_search(&self) {
-        if let Some(timer) = self.search_timer.take() {
-            timer.remove();
-        }
-        self.syncing.set(true);
-        self.search_entry.set_text("");
-        self.search_category.set_selected(0);
-        self.search_date.set_selected(0);
-        self.search_content.set_active(false);
-        self.syncing.set(false);
-        self.title.set_visible_child_name("path");
-        if let Some(page) = self.page() {
-            page.search(None);
-            page.focus();
-        }
+    /// L'interface seule sait si la barre latérale tient à côté des fichiers ou les couvre.
+    pub fn toggle_sidebar(&self) {
+        app::send(&json!({ "type": "toggle-sidebar", "window": self.id }));
     }
 
     pub fn toggle_search(&self) {
-        if self.search_toggle.is_active() && !self.search_entry.has_focus() {
-            self.search_entry.grab_focus();
+        if self.searching.get() {
+            // Le champ perd le clavier quand on parcourt les résultats : on y revient d'abord.
+            self.focus("search", None);
         } else {
-            self.search_toggle.set_active(!self.search_toggle.is_active());
+            self.open_search();
         }
     }
 
-    /// Attend une pause dans la frappe avant de parcourir le disque.
-    fn search_later(self: &Rc<Self>) {
-        if self.syncing.get() || !self.search_toggle.is_active() {
-            return;
-        }
+    fn leave_search(&self) {
         if let Some(timer) = self.search_timer.take() {
             timer.remove();
         }
-        let weak = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(SEARCH_DELAY, move || {
-            if let Some(window) = weak.upgrade() {
-                window.search_timer.take();
-                window.run_search();
-            }
-        });
-        self.search_timer.replace(Some(timer));
+        self.searching.set(false);
+        self.touch();
     }
 
-    fn run_search(&self) {
-        let Some(page) = self.page() else { return };
-        let category = Category::ALL
-            .get(self.search_category.selected() as usize)
-            .map_or(Category::Any, |(c, _)| *c);
-        let days = DATES.get(self.search_date.selected() as usize).map_or(0, |(_, d)| *d);
-        let text = self.search_entry.text().trim().to_owned();
+    pub fn close_search(&self) {
+        self.leave_search();
+        if let Some(page) = self.page() {
+            page.search(None);
+        }
+        self.focus("view", None);
+    }
+
+    /// Attend une pause dans la frappe avant de parcourir le disque.
+    pub fn search(&self, text: &str, category: usize, date: usize, content: bool) {
+        if !self.searching.get() {
+            return;
+        }
+        let days = DATES.get(date).map_or(0, |(_, d)| *d);
+        let folders = self.picker.as_ref().is_some_and(|p| p.request.directory);
+        let category = match category {
+            _ if folders => Category::Folders,
+            i => Category::ALL.get(i).map_or(Category::Any, |(c, _)| *c),
+        };
         let query = Query {
-            in_content: self.search_content.is_active(),
+            in_content: content,
             hidden: app::state().config.borrow().show_hidden,
             category,
             since: (days > 0).then(|| glib::real_time() / 1_000_000 - days * 86_400),
-            text,
+            text: text.trim().to_owned(),
         };
-        let empty =
-            query.text.is_empty() && query.category == Category::Any && query.since.is_none();
-        if empty {
-            page.search(None);
-            // La zone de saisie reste ouverte : l'utilisateur vient d'effacer son texte.
-            self.syncing.set(true);
-            self.search_toggle.set_active(true);
-            self.title.set_visible_child_name("search");
-            self.syncing.set(false);
-        } else {
-            page.search(Some(query));
+        let empty = query.text.is_empty()
+            && query.since.is_none()
+            && (folders || query.category == Category::Any);
+        let this = self.this.clone();
+        let timer = glib::timeout_add_local_once(SEARCH_DELAY, move || {
+            let Some(window) = this.upgrade() else { return };
+            window.search_timer.take();
+            if let Some(page) = window.page() {
+                page.search((!empty).then_some(query));
+            }
+        });
+        if let Some(old) = self.search_timer.replace(Some(timer)) {
+            old.remove();
         }
     }
-}
-
-impl Host for Window {
-    fn toplevel(&self) -> gtk::Window {
-        self.widget.clone().upcast()
-    }
-
-    fn page(&self) -> Option<Rc<Page>> {
-        Self::page(self)
-    }
-
-    fn path_bar(&self) -> Rc<PathBar> {
-        Rc::clone(&self.path_bar)
-    }
-
-    fn navigate(self: Rc<Self>, location: Location) {
-        self.go(location);
-    }
-
-    fn page_changed(self: Rc<Self>, page: &Rc<Page>) {
-        Self::page_changed(&self, page);
-    }
-
-    fn selection_changed(self: Rc<Self>) {
-        self.update_actions();
-    }
-
-    fn toast(&self, text: &str) {
-        Self::toast(self, text);
-    }
-
-    fn manager(self: Rc<Self>) -> Option<Rc<Window>> {
-        Some(self)
-    }
-}
-
-fn filter_button(
-    category: &gtk::DropDown,
-    date: &gtk::DropDown,
-    content: &gtk::Switch,
-) -> gtk::MenuButton {
-    let grid = gtk::Grid::builder()
-        .row_spacing(10)
-        .column_spacing(16)
-        .margin_top(8)
-        .margin_bottom(8)
-        .margin_start(8)
-        .margin_end(8)
-        .build();
-    content.set_halign(gtk::Align::End);
-    let rows: [(&str, &gtk::Widget); 3] = [
-        ("Type", category.upcast_ref()),
-        ("Modifié", date.upcast_ref()),
-        ("Chercher aussi dans le contenu", content.upcast_ref()),
-    ];
-    for (row, (text, widget)) in (0..).zip(rows) {
-        let label = gtk::Label::builder().label(text).xalign(0.0).mnemonic_widget(widget).build();
-        grid.attach(&label, 0, row, 1, 1);
-        grid.attach(widget, 1, row, 1, 1);
-    }
-    gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
-        .tooltip_text("Filtres de recherche")
-        .popover(&gtk::Popover::builder().child(&grid).build())
-        .build()
-}
-
-fn trash_bar() -> gtk::Revealer {
-    let label = gtk::Label::builder()
-        .label("Les éléments restent dans la corbeille jusqu'à ce que vous la vidiez.")
-        .css_classes(["dim-label"])
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.0)
-        .hexpand(true)
-        .build();
-    let restore = gtk::Button::builder().label("Restaurer").action_name("win.restore").build();
-    let empty = gtk::Button::builder()
-        .label("Vider…")
-        .action_name("win.empty-trash")
-        .css_classes(["destructive-action"])
-        .build();
-    let content = gtk::Box::builder()
-        .spacing(8)
-        .margin_start(12)
-        .margin_end(8)
-        .margin_top(2)
-        .margin_bottom(6)
-        .build();
-    content.append(&label);
-    content.append(&restore);
-    content.append(&empty);
-    gtk::Revealer::builder().child(&content).build()
 }

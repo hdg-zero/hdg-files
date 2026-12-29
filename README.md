@@ -11,7 +11,7 @@
 [![Version](https://img.shields.io/github/v/release/hdg-zero/hdg-files?style=flat-square&label=Version&labelColor=000000&color=8297a6)](https://github.com/hdg-zero/hdg-files/releases)
 ![Arch Linux](https://img.shields.io/badge/Arch_Linux-x86__64-8297a6?style=flat-square&labelColor=000000&logo=arch-linux&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024-8297a6?style=flat-square&labelColor=000000&logo=rust&logoColor=white)
-![GTK](https://img.shields.io/badge/GTK-4-8297a6?style=flat-square&labelColor=000000&logo=gtk&logoColor=white)
+![Qt Quick](https://img.shields.io/badge/Qt_Quick-6-8297a6?style=flat-square&labelColor=000000&logo=qt&logoColor=white)
 ![Licence](https://img.shields.io/badge/Licence-MIT%20%2F%20Apache--2.0-8297a6?style=flat-square&labelColor=000000)
 
 **[Documentation interactive](https://hdg-zero.github.io/hdg-files/)** · [Installer](#installer) · [Remplacer Nautilus](#remplacer-nautilus) · [Sélecteur de fichiers](#sélecteur-de-fichiers) · [Utiliser](#utiliser) · [Fonctionnement](#fonctionnement) · [Développer](#développer)
@@ -29,7 +29,7 @@
 | **Gros dossiers sans attente** | Affichage dès le premier lot, tri étalé, vues recyclées. Un dossier de 100 000 fichiers est lu en une demi-seconde. |
 | **Recherche immédiate** | Commencez à taper. Par nom sans casse ni accents, par contenu, par type et par date, sur tous les cœurs. |
 | **Vignettes isolées** | Images décodées en Rust ; vidéos et PDF traités dans `bubblewrap`, sans réseau ni accès au dossier personnel. |
-| **Fait pour Hyprland** | Thème « Verre noir » de [hdg-hyprland](https://github.com/hdg-zero/hdg-hyprland), tuiles étroites prises en charge, tout au clavier. |
+| **Fait pour Hyprland** | Thème « Verre noir » de [hdg-hyprland](https://github.com/hdg-zero/hdg-hyprland), tuiles étroites prises en charge, tout au clavier. Même socle [Quickshell](https://quickshell.org) que le bureau, fluide sans carte graphique. |
 
 ## Installer
 
@@ -46,8 +46,8 @@ L'origine du fichier se vérifie avec `gh attestation verify <fichier> --repo hd
 | Paquet optionnel | Ce qu'il apporte |
 | :--- | :--- |
 | `bubblewrap` et `ffmpegthumbnailer` | Vignettes des vidéos |
+| `gvfs` | Montage des clés USB et des disques, SFTP, WebDAV et FTP. Les fichiers locaux et la corbeille n'en dépendent pas. |
 | `gvfs-smb`, `gvfs-mtp`, `gvfs-gphoto2` | Partages Windows, téléphones, appareils photo |
-| `inter-font`, `ttf-jetbrains-mono-nerd` | Polices du thème « Verre noir » |
 | `xdg-desktop-portal` | [Sélecteur de fichiers](#sélecteur-de-fichiers) des autres applications |
 | [`hdg-disk`](https://github.com/hdg-zero/hdg-disk) | « Analyser avec hdg-disk » dans le menu d'un dossier |
 
@@ -62,10 +62,12 @@ cd hdg-files-*/
 ### Depuis les sources
 
 ```bash
-sudo pacman -S --needed git rust gtk4 libadwaita gvfs libarchive
+sudo pacman -S --needed base-devel cmake git inter-font libarchive qt6-declarative qt6-svg \
+    quickshell rust ttf-jetbrains-mono-nerd wayland-protocols
 git clone https://github.com/hdg-zero/hdg-files.git
 cd hdg-files
 cargo build --release --locked
+scripts/build-native.sh
 scripts/install.sh
 ```
 
@@ -183,10 +185,12 @@ Un emplacement est un chemin ou une adresse : `smb://serveur/partage`, `sftp://h
 
 ```mermaid
 flowchart LR
-    subgraph GUI["hdg-files · GTK 4, libadwaita"]
+    Q["Interface Qt Quick<br>processus Quickshell"]
+    subgraph GUI["hdg-files · décide de tout"]
         W[Fenêtre et onglets] --> P[Page<br>grille ou liste]
         W --> J[Travaux<br>progression, conflits, annulation]
     end
+    Q <-- "socket privée :<br>état affiché, demandes précises" --> W
     subgraph CORE["hdg-files-core · sans interface"]
         L[Lecture par lots]
         S[Recherche parallèle]
@@ -217,18 +221,23 @@ Le détail, avec les garanties de chaque opération et leurs limites, est dans [
 ## Développer
 
 ```bash
+scripts/build-native.sh                                  # module QML natif, une fois
 cargo run -p hdg-files                                   # lancer
 cargo test --workspace                                   # tests
 cargo clippy --workspace --all-targets -- -D warnings    # analyse
 cargo bench -p hdg-files-core                            # mesures du moteur
-scripts/test-portal.sh                                   # sélecteur de fichiers, sans écran (sway, wtype)
+scripts/qmllint.sh                                       # analyse du QML
+python -m pytest tests/ui                                # fenêtre, sans écran (sway, wtype, grim)
+scripts/test-portal.sh                                   # sélecteur de fichiers, sans écran
+python tests/ui/captures.py                              # refait les images de la documentation
 scripts/demo-home.sh /tmp/demo                           # dossier de démonstration
 scripts/package.sh dist                                  # paquet Arch et archive portable
 ```
 
 | Vérification | Quand elle s'exécute |
 | :--- | :--- |
-| [CI](.github/workflows/ci.yml) : format, Clippy, tests, sélecteur de fichiers, scripts, accord du site avec le code | PR et `main`, sauf documentation seule |
+| [CI](.github/workflows/ci.yml) : format, Clippy, tests, scripts, accord du site avec le code | PR et `main`, sauf documentation seule |
+| [Fenêtre](.github/workflows/fenetre.yml) : QML, clavier, souris, tuile étroite et sélecteur, dans un compositeur sans écran | Code, interface ou scripts modifiés |
 | [Audit](.github/workflows/audit.yml) : vulnérabilités, licences, provenance | Dépendances modifiées, et chaque lundi |
 | [Paquet](.github/workflows/package.yml) : construction sur Arch | Empaquetage modifié, et chaque version |
 | [Site](.github/workflows/site.yml) : contrôle, puis publication sur GitHub Pages | `site/` modifié |

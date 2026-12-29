@@ -1,15 +1,13 @@
-//! hdg-files : gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland.
+//! hdg-files : gestionnaire de fichiers pour Arch Linux et Hyprland.
 
 mod actions;
 mod app;
-mod bookmark_row;
+mod bridge;
 mod clipboard;
 mod dbus;
 mod default_app;
 mod dialogs;
-mod host;
-mod icons;
-mod item;
+mod drops;
 mod jobs;
 mod launch;
 mod location;
@@ -19,13 +17,15 @@ mod pathbar;
 mod portal;
 mod preview;
 mod properties;
+mod protocol;
+mod recent;
 mod sidebar;
 mod theme;
 mod thumbs;
+mod transfer;
 mod window;
 
 use clap::Parser;
-use gtk::glib;
 
 /// Gestionnaire de fichiers pour Arch Linux et Hyprland.
 #[derive(Debug, Parser)]
@@ -91,7 +91,7 @@ fn main() -> glib::ExitCode {
             return portal::setup::unset();
         }
         if args.portal_service {
-            return portal::without_portals().unwrap_or_else(portal::run);
+            return portal::run();
         }
     }
     app::run()

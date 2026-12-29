@@ -3,33 +3,34 @@ resolver = "3"
 members = ["crates/hdg-files-core", "crates/hdg-files"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.92"
 repository = "https://github.com/hdg-zero/hdg-files"
 
 [workspace.dependencies]
-adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 async-channel = "2.5"
 clap = { version = "4.6", features = ["derive"] }
 gio = { version = "0.22", features = ["v2_80"] }
 glib = { version = "0.22", features = ["v2_80"] }
-gdk-wayland = { package = "gdk4-wayland", version = "0.11", features = ["v4_4"] }
-gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "qoi", "tiff", "webp"] }
 md-5 = "0.11"
 memchr = "2.8"
 percent-encoding = "2.3"
 png = "0.18"
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1", features = ["event", "fs", "pipe", "process"] }
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 tempfile = "3.27"
 toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }

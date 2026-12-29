@@ -1,20 +1,24 @@
 //! Aperçu rapide (barre d'espace) : image, texte ou fiche de l'élément.
+//!
+//! L'image est décodée ici, puis écrite en PNG dans le dossier privé : le décodeur de l'interface
+//! ne voit jamais le fichier d'origine.
 
 use std::cell::RefCell;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use adw::prelude::*;
-use gtk::{gdk, gio, glib};
 use hdg_files_core::ops::native_path;
 use hdg_files_core::{Entry, Kind, format, fsutil, thumbnail};
+use image::RgbaImage;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use serde_json::json;
 
 use crate::page::{self, Page};
 use crate::window::Window;
-use crate::{app, icons, theme};
+use crate::{actions, app, bridge};
 
 const MAX_TEXT: u64 = 256 * 1024;
 const MAX_IMAGE: u32 = 2560;
@@ -22,210 +26,181 @@ const MAX_IMAGE: u32 = 2560;
 /// Une lecture à la fois : une grande photo occupe déjà plusieurs centaines de Mio.
 static READING: Mutex<()> = Mutex::new(());
 
-struct Preview {
-    window: adw::Window,
-    title: adw::WindowTitle,
-    stack: gtk::Stack,
-    picture: gtk::Picture,
-    text: gtk::TextView,
-    icon: gtk::Image,
-    name: gtk::Label,
-    detail: gtk::Label,
-    page: RefCell<Weak<Page>>,
-    /// Élément affiché : une lecture terminée trop tard est ignorée.
-    current: RefCell<Option<gio::File>>,
+pub struct Preview {
+    window: u64,
+    page: Weak<Page>,
+    entry: RefCell<Entry>,
+    /// Contenu lu, ou la fiche de l'élément en attendant.
+    shown: RefCell<Shown>,
+    /// Image affichée, effacée quand une autre la remplace.
+    image: RefCell<Option<PathBuf>>,
     /// Numéro de la dernière demande : en gardant une flèche enfoncée, les images dépassées ne
     /// sont pas décodées.
     latest: Arc<AtomicU64>,
 }
 
-thread_local! {
-    static OPEN: RefCell<Option<Rc<Preview>>> = const { RefCell::new(None) };
-}
-
-/// Ouvre l'aperçu de la sélection, ou le ferme.
-pub fn toggle(window: &Rc<Window>, page: &Rc<Page>) {
-    if let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        open.window.close();
-        return;
-    }
-    let Some(entry) = page.selected().into_iter().next() else { return };
-    let preview = Preview::new(window, page);
-    preview.show(&entry);
-    preview.window.present();
-    OPEN.with_borrow_mut(|open| *open = Some(preview));
+#[derive(Clone)]
+enum Shown {
+    Card,
+    Image(String),
+    Text(String),
 }
 
 enum Content {
-    Image(u32, u32, Vec<u8>),
+    Image(RgbaImage),
     Text(String),
     Other,
 }
 
+/// Ouvre l'aperçu de la sélection, ou le ferme.
+pub fn toggle(window: &Rc<Window>, page: &Rc<Page>) {
+    if app::state().preview.borrow().is_some() {
+        close();
+        return;
+    }
+    let Some(entry) = page.selected().into_iter().next() else { return };
+    let preview = Rc::new(Preview {
+        window: window.id,
+        page: Rc::downgrade(page),
+        entry: RefCell::new(entry.clone()),
+        shown: RefCell::new(Shown::Card),
+        image: RefCell::default(),
+        latest: Arc::default(),
+    });
+    app::state().preview.replace(Some(Rc::clone(&preview)));
+    preview.show(entry);
+}
+
+/// Passe à l'élément voisin.
+pub fn step(offset: i32) {
+    let preview = app::state().preview.borrow().clone();
+    if let Some(preview) = preview
+        && let Some(entry) = preview.page.upgrade().and_then(|p| p.select_neighbour(offset))
+    {
+        preview.show(entry);
+    }
+}
+
+pub fn close() {
+    if let Some(preview) = app::state().preview.take() {
+        preview.latest.fetch_add(1, Ordering::Relaxed);
+        preview.forget_image();
+        publish();
+    }
+}
+
+/// Ouvre l'élément affiché avec son application.
+pub fn open_shown() {
+    let window = app::state().preview.borrow().as_ref().map(|p| p.window);
+    close();
+    if let Some(window) = window.and_then(|id| app::state().window(id)) {
+        actions::run(&window, "open");
+    }
+}
+
+pub fn window_closed(window: u64) {
+    if app::state().preview.borrow().as_ref().is_some_and(|p| p.window == window) {
+        close();
+    }
+}
+
+pub fn publish() {
+    let preview = app::state().preview.borrow().clone();
+    let Some(preview) = preview else {
+        app::send(&json!({ "type": "preview", "open": false }));
+        return;
+    };
+    let entry = preview.entry.borrow();
+    let mut detail = page::kind_name(&entry);
+    if entry.kind == Kind::File {
+        detail = format!("{detail}, {}", format::size(entry.size));
+    }
+    let (kind, content) = match &*preview.shown.borrow() {
+        Shown::Card => ("card", String::new()),
+        Shown::Image(url) => ("image", url.clone()),
+        Shown::Text(text) => ("text", text.clone()),
+    };
+    app::send(&json!({
+        "type": "preview",
+        "open": true,
+        "window": preview.window,
+        "name": entry.name,
+        "detail": detail,
+        "modified": format!("Modifié : {}", format::date(entry.modified)),
+        "icon": page::describe_icon(&entry),
+        "kind": kind,
+        "content": content,
+    }));
+}
+
 impl Preview {
-    fn new(window: &Rc<Window>, page: &Rc<Page>) -> Rc<Self> {
-        let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::ScaleDown).build();
-        let text = gtk::TextView::builder()
-            .editable(false)
-            .cursor_visible(false)
-            .monospace(true)
-            .css_classes(["preview-text"])
-            .build();
-        let icon = gtk::Image::builder().pixel_size(128).build();
-        let name = gtk::Label::builder()
-            .css_classes(["title-2"])
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .justify(gtk::Justification::Center)
-            .build();
-        let detail = gtk::Label::builder().css_classes(["dim-label"]).build();
-        let card = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
-            .valign(gtk::Align::Center)
-            .margin_start(24)
-            .margin_end(24)
-            .build();
-        card.append(&icon);
-        card.append(&name);
-        card.append(&detail);
-        let stack = gtk::Stack::new();
-        stack.add_named(&card, Some("card"));
-        stack.add_named(&picture, Some("image"));
-        stack.add_named(&gtk::ScrolledWindow::builder().child(&text).build(), Some("text"));
-
-        let title = adw::WindowTitle::new("", "");
-        let open = gtk::Button::builder().label("Ouvrir").build();
-        let header = adw::HeaderBar::builder().title_widget(&title).build();
-        header.pack_start(&open);
-        let view = adw::ToolbarView::builder().content(&stack).build();
-        view.add_top_bar(&header);
-        let widget = adw::Window::builder()
-            .transient_for(&window.widget)
-            .content(&view)
-            .default_width(900)
-            .default_height(640)
-            .title("Aperçu")
-            .build();
-
-        let preview = Rc::new(Self {
-            window: widget,
-            title,
-            stack,
-            picture,
-            text,
-            icon,
-            name,
-            detail,
-            page: RefCell::new(Rc::downgrade(page)),
-            current: RefCell::default(),
-            latest: Arc::default(),
-        });
-        let owner = Rc::downgrade(window);
-        open.connect_clicked(move |_| {
-            if let Some(owner) = owner.upgrade() {
-                let _ = WidgetExt::activate_action(&owner.widget, "win.open", None);
-            }
-            close();
-        });
-        preview.window.connect_close_request(|_| {
-            OPEN.with_borrow_mut(Option::take);
-            glib::Propagation::Proceed
-        });
-
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(&preview);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            let Some(preview) = weak.upgrade() else { return glib::Propagation::Proceed };
-            match key {
-                gdk::Key::Escape | gdk::Key::space => close(),
-                gdk::Key::Left | gdk::Key::Up => preview.step(-1),
-                gdk::Key::Right | gdk::Key::Down => preview.step(1),
-                _ => return glib::Propagation::Proceed,
-            }
-            glib::Propagation::Stop
-        });
-        preview.window.add_controller(keys);
-        preview
-    }
-
-    fn step(self: &Rc<Self>, offset: i32) {
-        let next = self.page.borrow().upgrade().and_then(|p| p.select_neighbour(offset));
-        if let Some(entry) = next {
-            self.show(&entry);
+    fn forget_image(&self) {
+        if let Some(path) = self.image.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
-    fn show(self: &Rc<Self>, entry: &Entry) {
-        self.current.replace(Some(entry.file.clone()));
-        self.title.set_title(&entry.name);
-        let mut detail = page::kind_name(entry);
-        if entry.kind == Kind::File {
-            detail = format!("{detail}, {}", format::size(entry.size));
-        }
-        self.title.set_subtitle(&detail);
-        self.name.set_label(&entry.name);
-        self.detail.set_label(&format!("{detail}\nModifié : {}", format::date(entry.modified)));
-        icons::show(&self.icon, entry, theme::folder_accent(&app::state().config.borrow()));
-
+    fn show(self: &Rc<Self>, entry: Entry) {
         let path = native_path(&entry.file).filter(|_| entry.kind == Kind::File);
-        let Some(path) = path else {
-            self.stack.set_visible_child_name("card");
+        let content_type = entry.content_type.clone();
+        self.entry.replace(entry);
+        let turn = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let folder = app::state().bridge.borrow().as_ref().map(|b| b.folder().to_owned());
+        let (Some(path), Some(folder)) = (path, folder) else {
+            self.shown.replace(Shown::Card);
+            publish();
             return;
         };
-        let (weak, file) = (Rc::downgrade(self), entry.file.clone());
-        let content_type = entry.content_type.clone();
-        let latest = Arc::clone(&self.latest);
-        let turn = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        let (this, latest) = (Rc::downgrade(self), Arc::clone(&self.latest));
+        let target = folder.join(format!("apercu-{turn}.png"));
         glib::spawn_future_local(async move {
+            let file = target.clone();
             let content = gio::spawn_blocking(move || {
                 let _turn = READING.lock().unwrap_or_else(PoisonError::into_inner);
-                if latest.load(Ordering::Relaxed) == turn {
-                    read(&path, &content_type)
-                } else {
-                    Content::Other
+                if latest.load(Ordering::Relaxed) != turn {
+                    return Content::Other;
+                }
+                match read(&path, &content_type) {
+                    Content::Image(image) if write(&file, &image).is_err() => Content::Other,
+                    content => content,
                 }
             })
             .await;
-            let Some(preview) = weak.upgrade() else { return };
-            if !preview.current.borrow().as_ref().is_some_and(|c| c.equal(&file)) {
+            let current = this.upgrade().filter(|p| p.latest.load(Ordering::Relaxed) == turn);
+            let Some(preview) = current else {
+                let _ = std::fs::remove_file(target);
                 return;
-            }
-            let child = match content {
-                Ok(Content::Image(width, height, data)) => {
-                    let texture = gdk::MemoryTexture::new(
-                        width as i32,
-                        height as i32,
-                        gdk::MemoryFormat::R8g8b8a8,
-                        &glib::Bytes::from_owned(data),
-                        width as usize * 4,
-                    );
-                    preview.picture.set_paintable(Some(&texture));
-                    "image"
-                }
-                Ok(Content::Text(text)) => {
-                    preview.text.buffer().set_text(&text);
-                    "text"
-                }
-                _ => "card",
             };
-            preview.stack.set_visible_child_name(child);
+            preview.forget_image();
+            preview.shown.replace(match content {
+                Ok(Content::Image(_)) => {
+                    let url = bridge::image_url(&target);
+                    preview.image.replace(Some(target));
+                    Shown::Image(url)
+                }
+                Ok(Content::Text(text)) => Shown::Text(text),
+                _ => Shown::Card,
+            });
+            publish();
         });
     }
 }
 
-fn close() {
-    if let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        open.window.close();
-    }
+/// PNG peu compressé : le fichier ne vit que le temps d'être affiché.
+fn write(path: &Path, image: &RgbaImage) -> image::ImageResult<()> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    image.write_with_encoder(PngEncoder::new_with_quality(
+        file,
+        CompressionType::Fast,
+        FilterType::Sub,
+    ))
 }
 
 fn read(path: &Path, content_type: &str) -> Content {
     if content_type.starts_with("image/")
         && let Ok(image) = thumbnail::decode(path, MAX_IMAGE)
     {
-        return Content::Image(image.width(), image.height(), image.into_raw());
+        return Content::Image(image);
     }
     read_text(path).map_or(Content::Other, Content::Text)
 }

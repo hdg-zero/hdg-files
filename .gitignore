@@ -2,3 +2,4 @@
 /dist
 *.part
 *.swp
+__pycache__/

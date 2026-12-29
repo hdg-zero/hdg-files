@@ -6,22 +6,23 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use adw::prelude::*;
-use gtk::{gio, glib};
+use gio::prelude::*;
 use hdg_files_core::ops::{
     self, Answer, Conflict, Mode, Observer, Outcome, Progress, Resolution, Step,
 };
 use hdg_files_core::trash::TrashedItem;
 use hdg_files_core::{Error, archive, format};
+use serde_json::json;
 
 use crate::app::{self, Event, Undoable};
 use crate::dialogs;
 use crate::window::Window;
 
 pub struct Job {
-    pub title: String,
+    pub id: u64,
+    title: String,
     pub cancel: gio::Cancellable,
-    pub progress: RefCell<Progress>,
+    progress: RefCell<Progress>,
     /// Débit lissé, en octets par seconde.
     speed: Cell<f64>,
     sample: Cell<(Instant, u64)>,
@@ -43,7 +44,7 @@ impl Job {
     }
 
     /// « 1,2 Gio sur 4,0 Gio, 350 Mio/s, 9 s restantes ».
-    pub fn detail(&self) -> String {
+    fn detail(&self) -> String {
         let p = self.progress.borrow();
         if p.total_bytes == 0 {
             return if p.total_items > 1 {
@@ -65,6 +66,24 @@ impl Job {
         }
         text
     }
+}
+
+/// Une ligne par opération en cours.
+pub fn publish() {
+    let state = app::state();
+    let jobs = state.jobs.borrow();
+    let list: Vec<_> = jobs
+        .iter()
+        .map(|job| {
+            json!({
+                "id": job.id,
+                "title": job.title,
+                "detail": job.detail(),
+                "fraction": job.progress.borrow().fraction(),
+            })
+        })
+        .collect();
+    app::send(&json!({ "type": "jobs", "list": list }));
 }
 
 enum Message {
@@ -116,6 +135,7 @@ fn spawn(
 ) {
     let state = app::state();
     let job = Rc::new(Job {
+        id: app::new_id(),
         title: spec.title.clone(),
         cancel: gio::Cancellable::new(),
         progress: RefCell::default(),
@@ -159,7 +179,10 @@ fn spawn(
             match message {
                 Message::Progress(progress) => {
                     job.update(progress);
-                    app::emit(&Event::Jobs);
+                    // Pas encore affichée : rien à redessiner.
+                    if app::state().jobs.borrow().iter().any(|j| j.id == job.id) {
+                        publish();
+                    }
                 }
                 Message::Conflict(conflict, reply) => {
                     let parent = window.upgrade().or_else(|| app::state().active_window());
@@ -171,7 +194,7 @@ fn spawn(
                 }
                 Message::Done(outcome) => {
                     visible.set(false);
-                    app::state().jobs.borrow_mut().retain(|j| !Rc::ptr_eq(j, &job));
+                    app::state().jobs.borrow_mut().retain(|j| j.id != job.id);
                     app::emit(&Event::Jobs);
                     let window = window.upgrade().or_else(|| app::state().active_window());
                     finish(window.as_ref(), spec, history, outcome);

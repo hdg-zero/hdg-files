@@ -4,8 +4,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
-use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gio::prelude::*;
 use hdg_files_core::{Entry, archive};
 
 use crate::window::Window;
@@ -47,10 +46,9 @@ pub fn open(window: &Rc<Window>, entries: &[Entry]) {
 }
 
 pub fn with(window: &Rc<Window>, app: &gio::AppInfo, files: &[gio::File]) {
-    let context = gdk::Display::default().map(|d| d.app_launch_context());
     let uris: Vec<String> = files.iter().map(|f| f.uri().into()).collect();
     let uris: Vec<&str> = uris.iter().map(String::as_str).collect();
-    if let Err(error) = app.launch_uris(&uris, context.as_ref()) {
+    if let Err(error) = app.launch_uris(&uris, gio::AppLaunchContext::NONE) {
         window.toast(&format!("{} ne s'ouvre pas : {}", app.name(), error.message()));
     }
 }
