@@ -99,6 +99,8 @@ pub struct Page {
     visit: Cell<u64>,
     /// L'élément courant doit être amené à l'écran.
     reveal: Cell<bool>,
+    /// Demande envoyée, tant que l'interface n'a pas dit ce qu'elle affiche.
+    revealed: Cell<bool>,
     rows_pending: Cell<bool>,
     refresh_pending: Cell<bool>,
     /// Durée du dernier tri : les suivants s'espacent d'autant dans un très grand dossier.
@@ -138,6 +140,7 @@ impl Page {
             range: Cell::new((0, 120)),
             visit: Cell::new(0),
             reveal: Cell::new(false),
+            revealed: Cell::new(false),
             rows_pending: Cell::new(false),
             refresh_pending: Cell::new(false),
             refresh_time: Cell::default(),

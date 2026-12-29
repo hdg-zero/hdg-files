@@ -233,6 +233,8 @@ def test_grand_dossier(desk):
     begin = time.monotonic()
     desk.open(folder, title="grand")
     assert time.monotonic() - begin < 10
+    # Pendant la lecture, « Fin » mène au dernier élément déjà lu.
+    until(lambda: "dossier lu : 100000" in desk.log.read_text(), seconds=30, what="dossier entier")
     desk.key("End", pause=0.4)
     desk.key("F2", pause=0.4)
     desk.type("dernier")

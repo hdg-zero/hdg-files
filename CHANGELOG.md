@@ -11,6 +11,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Dépendances : `gtk4`, `libadwaita` et `adwaita-icon-theme` sont retirés, `gcc-libs` devient `libgcc` et `libstdc++`. `quickshell`, `qt6-base`, `qt6-declarative`, `qt6-svg`, `wayland`, `inter-font` et `ttf-jetbrains-mono-nerd` sont requis.
 - **`gvfs` est optionnel.** Sans lui, « Réseau » est masqué et les volumes ne se montent pas depuis hdg-files. Installez-le pour les clés USB, SFTP, WebDAV et FTP.
 - Un dossier de 100 000 fichiers s'affiche deux fois plus vite, et le service du sélecteur n'occupe qu'une dizaine de Mio sans demande.
+- Pendant la lecture d'un grand dossier, l'élément choisi au clavier reste à l'écran quand d'autres arrivent avant lui.
 - Dans la grille, un nom trop long est coupé à la fin, et non plus au milieu.
 - Le thème « Système » garde les pictogrammes de hdg-files et suit le mode clair ou sombre du bureau.
 

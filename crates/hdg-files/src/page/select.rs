@@ -338,13 +338,15 @@ impl Page {
             .map(|i| if model.items[*i].selected { '1' } else { '0' })
             .collect();
         let cursor = model.cursor.and_then(|c| model.position(c));
+        let reveal = self.reveal.take();
+        self.revealed.set(self.revealed.get() || reveal);
         let message = json!({
             "type": "marks",
             "page": self.id,
             "first": first,
             "marks": marks,
             "cursor": cursor,
-            "reveal": self.reveal.take(),
+            "reveal": reveal,
             "selected": model.selected,
             "summary": self.summary(&model),
         });

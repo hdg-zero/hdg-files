@@ -51,10 +51,17 @@ struct Cells {
 impl Page {
     pub fn set_range(&self, first: usize, count: usize) {
         let range = (first, count.min(MAX_ROWS));
+        self.revealed.set(false);
         if self.range.replace(range) != range {
             self.publish_rows();
             self.publish_marks();
         }
+    }
+
+    /// La ligne est-elle à l'écran, ou l'interface est-elle en train de l'y amener ?
+    pub(super) fn on_screen(&self, rank: usize) -> bool {
+        let (first, count) = self.range.get();
+        self.revealed.get() || (first..first + count).contains(&rank)
     }
 
     /// Renvoie les lignes à l'écran au prochain regroupement.

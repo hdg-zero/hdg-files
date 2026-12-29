@@ -222,7 +222,15 @@ impl Page {
     fn refresh(&self) {
         self.refresh_pending.set(false);
         let start = Instant::now();
+        let before = self.cursor();
         self.arrange();
+        // Des éléments arrivés avant lui ne chassent pas de l'écran celui qui a le clavier.
+        if let Some(rank) = before
+            && self.cursor() != before
+            && self.on_screen(rank)
+        {
+            self.reveal.set(true);
+        }
         self.refresh_time.set(start.elapsed());
         self.publish_all();
         self.apply_pending_select();
@@ -251,6 +259,7 @@ impl Page {
             Ok(()) => {
                 self.status.replace(Status::List);
                 self.refresh();
+                tracing::info!("dossier lu : {} éléments", self.count());
                 // Ce qui n'est pas arrivé n'existe pas : une création ultérieure du même nom ne
                 // doit pas prendre la sélection.
                 self.pending_select.borrow_mut().clear();
