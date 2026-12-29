@@ -1,0 +1,396 @@
+"""Ce que l'on voit et ce que l'on fait dans la fenêtre. Les fichiers du disque font foi."""
+
+import os
+import subprocess
+import time
+
+from conftest import until
+
+
+def names(folder):
+    return sorted(p.name for p in folder.iterdir() if not p.name.startswith("."))
+
+
+def trash(desk):
+    folder = desk.home / ".local/share/Trash/files"
+    return names(folder) if folder.exists() else []
+
+
+# Position des éléments : fenêtre de 1000 sur 680, grille de cinq colonnes, icônes de 96.
+def tile(index):
+    return 308 + 151 * (index % 5), 100 + 179 * (index // 5)
+
+
+def side(index):
+    """Ligne de la barre latérale, sans compter les titres."""
+    return 100, 24 + 32 * index
+
+
+def fill(desk):
+    for name in ("a.txt", "b.txt", "c.txt"):
+        desk.write(f"essai/{name}", name)
+    desk.write("essai/Dossier/dedans.txt")
+    return desk.home / "essai"
+
+
+def test_clavier_seul(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("Down", "Return")
+    desk.wait_title("Dossier")
+    desk.key("BackSpace")
+    desk.wait_title("essai")
+    # Le dossier quitté est sélectionné : la touche suivante part de lui.
+    desk.key("Right", "F2")
+    desk.type("renommé")
+    desk.key("Return")
+    until(lambda: "renommé.txt" in names(folder), what="renommage")
+    desk.key("ctrl+z")
+    until(lambda: "a.txt" in names(folder), what="annulation")
+    desk.key("ctrl+shift+n")
+    desk.type("Neuf")
+    desk.key("Return")
+    until(lambda: (folder / "Neuf").is_dir(), what="nouveau dossier")
+    desk.key("ctrl+a", "Delete")
+    until(lambda: names(folder) == [], what="corbeille")
+    assert trash(desk) == ["Dossier", "Neuf", "a.txt", "b.txt", "c.txt"]
+    desk.key("ctrl+z")
+    until(lambda: len(names(folder)) == 5, what="retour de la corbeille")
+    desk.key("ctrl+shift+z")
+    until(lambda: names(folder) == [], what="action rétablie")
+
+
+def test_copier_couper_coller(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("End", "ctrl+c", "Home", "Return")
+    desk.wait_title("Dossier")
+    desk.key("ctrl+v")
+    until(lambda: "c.txt" in names(folder / "Dossier"), what="copie")
+    # Un nom pris demande quoi faire ; Échap ne touche à rien.
+    (folder / "c.txt").write_text("nouveau")
+    desk.key("ctrl+v", pause=0.8)
+    desk.shot("conflit")
+    desk.key("Escape", pause=0.5)
+    assert (folder / "Dossier/c.txt").read_text() == "c.txt"
+    desk.key("alt+Up", "End", "Left", "ctrl+x", "Home", "Return")
+    desk.wait_title("Dossier")
+    desk.key("ctrl+v")
+    until(lambda: "b.txt" in names(folder / "Dossier"), what="déplacement")
+    assert "b.txt" not in names(folder)
+
+
+def test_recherche_a_la_frappe(desk):
+    folder = fill(desk)
+    desk.write("essai/Dossier/Été à la mer.md")
+    desk.open(folder, title="essai")
+    # Sans casse ni accents, et sans perdre la première lettre.
+    desk.type("ete a", pause=0.8)
+    desk.wait_title("Recherche : ete a")
+    desk.shot("recherche")
+    desk.key("Return", "F2")
+    desk.type("trouvé")
+    desk.key("Return")
+    until(lambda: "trouvé.md" in names(folder / "Dossier"), what="renommage d'un résultat")
+    desk.key("Escape")
+    desk.wait_title("essai")
+    # « / » commence un chemin, et Tab le complète.
+    desk.type("/")
+    desk.type("tm")
+    desk.key("Tab", pause=0.4)
+    desk.key("Return")
+    desk.wait_title("tmp")
+
+
+def test_souris(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    # Rectangle depuis le fond : les trois fichiers, pas le dossier.
+    desk.drag((950, 330), (420, 70))
+    desk.shot("rectangle")
+    # Glissés sur le dossier, ils y vont tous.
+    desk.drag(tile(2), tile(0), drop=False)
+    desk.shot("glisser")
+    desk.tell("-1")
+    until(lambda: names(folder) == ["Dossier"], what="dépôt sur un dossier")
+    desk.key("ctrl+z")
+    until(lambda: len(names(folder)) == 4, what="annulation du dépôt")
+    # L'annulation sélectionne ce qui revient : un clic dans le vide l'oublie.
+    time.sleep(0.4)
+    desk.click(900, 600)
+    # Vers la corbeille de la barre latérale.
+    desk.drag(tile(1), (100, 88 + 32))
+    until(lambda: trash(desk) == ["a.txt"], what="dépôt dans la corbeille")
+    # Menu contextuel : la première lettre y mène.
+    desk.click(*tile(1), button=3)
+    desk.shot("menu")
+    desk.key("m", "Return")
+    until(lambda: trash(desk) == ["a.txt", "b.txt"], what="menu contextuel")
+    desk.click(*tile(0), count=2)
+    desk.wait_title("Dossier")
+
+
+def test_onglets_et_fenetres(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("ctrl+t", pause=0.4)
+    desk.shot("onglets")
+    desk.click(*tile(0), count=2)
+    desk.wait_title("Dossier")
+    desk.key("alt+1")
+    desk.wait_title("essai")
+    desk.key("ctrl+Tab")
+    desk.wait_title("Dossier")
+    desk.key("ctrl+w")
+    desk.wait_title("essai")
+    desk.key("ctrl+shift+t")
+    desk.wait_title("Dossier")
+    # Sorti de sa bande, un onglet ouvre sa fenêtre.
+    desk.drag((520, 62), (600, 500))
+    until(lambda: sorted(desk.titles()) == ["Dossier", "essai"], what="onglet détaché")
+    desk.key("ctrl+q")
+    until(lambda: desk.window.poll() == 0, what="arrêt")
+    until(lambda: desk.titles() == [], what="fenêtres fermées")
+
+
+def test_signets(desk):
+    folder = fill(desk)
+    desk.write(".config/gtk-3.0/bookmarks", f"{folder.as_uri()}\n{(folder / 'Dossier').as_uri()} Second\n")
+    desk.open(folder, title="essai")
+    desk.shot("signets")
+    marks = desk.home / ".config/gtk-3.0/bookmarks"
+    # Sans dossiers XDG : personnel, récents, favoris, corbeille, puis le titre et les signets.
+    desk.drag((100, 184), (100, 232))
+    until(lambda: marks.read_text().splitlines()[0].endswith("Second"), what="signets réordonnés")
+    desk.click(100, 184)
+    desk.wait_title("Dossier")
+
+
+def test_noms_hostiles(desk):
+    folder = desk.home / "essai"
+    for name in ("<b>gras<b> & <img src='file:x'>.txt", "retour\nligne", "‮inversé", "-rf", "très_long" * 25):
+        desk.write(f"essai/{name}")
+    raw = os.fsencode(folder) + b"/\xff\xfe.bin"
+    with open(raw, "w"):
+        pass
+    desk.open(folder, title="essai")
+    desk.shot("noms")
+    desk.key("ctrl+1", "End", "Home", "ctrl+a", "Delete")
+    until(lambda: names(folder) == [], what="corbeille")
+    desk.key("ctrl+z")
+    until(lambda: len(os.listdir(os.fsencode(folder))) == 6, what="annulation")
+    assert os.path.exists(raw)
+
+
+def test_tuile_etroite(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.resize(360, 420)
+    assert desk.nodes()[0]["rect"]["width"] == 360
+    desk.shot("etroit")
+    # La barre latérale couvre les fichiers, se parcourt au clavier, puis se referme.
+    desk.key("F9", pause=0.3)
+    desk.shot("etroit-barre")
+    desk.key("Down", "Up", "Return")
+    desk.wait_title("Dossier personnel")
+    desk.key("alt+Left")
+    desk.wait_title("essai")
+    desk.key("End", "F2", pause=0.3)
+    desk.shot("etroit-renommer")
+    desk.type("d")
+    desk.key("Return")
+    until(lambda: "d.txt" in names(folder), what="renommage")
+
+
+def test_dialogues(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("ctrl+comma", pause=0.4)
+    desk.shot("preferences")
+    desk.key("Escape", "ctrl+a", "F2", pause=0.4)
+    desk.type("essai {n}", pause=0.4)
+    desk.shot("lot")
+    desk.key("Return")
+    until(lambda: "essai 2.txt" in names(folder), what="renommage par lot")
+    desk.key("F1", pause=0.4)
+    desk.shot("raccourcis")
+    desk.key("Escape", "Home", "alt+Return", pause=0.5)
+    desk.shot("proprietes")
+    desk.key("Escape", "End", "space", pause=0.5)
+    desk.shot("apercu")
+    desk.key("Left", "space")
+    desk.key("shift+Delete", pause=0.4)
+    # La suppression définitive ne part pas avec Entrée seule.
+    desk.key("Return", pause=0.4)
+    assert len(names(folder)) == 4
+
+
+def test_grand_dossier(desk):
+    folder = desk.home / "grand"
+    folder.mkdir()
+    for index in range(100_000):
+        (folder / f"{index}.txt").touch()
+    begin = time.monotonic()
+    desk.open(folder, title="grand")
+    assert time.monotonic() - begin < 10
+    desk.key("End", pause=0.4)
+    desk.key("F2", pause=0.4)
+    desk.type("dernier")
+    desk.key("Return")
+    until(lambda: (folder / "dernier.txt").exists(), what="dernier élément renommé")
+    assert not (folder / "99999.txt").exists()
+    desk.key("ctrl+1", "Home", pause=0.5)
+    desk.shot("grand")
+
+
+def test_panne_de_l_interface(desk):
+    """L'interface tuée se relance avec tout son état ; le programme continue."""
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    time.sleep(3.2)
+    desk.key("ctrl+t")
+    pids = os.popen(f"pgrep -P {desk.window.pid}").read().split()
+    assert len(pids) == 1
+    os.kill(int(pids[0]), 9)
+    until(lambda: desk.titles() == [], what="fenêtre disparue")
+    until(lambda: desk.titles() == ["essai"], what="fenêtre revenue")
+    time.sleep(0.8)
+    desk.shot("relance")
+    desk.key("End", "Delete")
+    until(lambda: trash(desk) == ["c.txt"], what="corbeille")
+    # La panne est dite, une fois ; rien d'autre ne l'est.
+    assert "relancée" in "".join(desk.errors())
+    desk.expected = "relancée"
+
+
+def test_compresser_extraire(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("ctrl+a", "Menu", pause=0.3)
+    desk.shot("menu-clavier")
+    # Une lettre mène à l'entrée suivante qui commence par elle : « Compresser… » est la cinquième.
+    desk.key("c", "c", "c", "c", "c")
+    desk.key("Return", pause=0.5)
+    desk.shot("compresser")
+    desk.key("Return")
+    archive = until(lambda: [p for p in folder.iterdir() if p.suffix == ".zip"], what="archive")[0]
+    until(lambda: not list(folder.glob(".*")), what="fin de la compression")
+    desk.key("ctrl+a", "Delete", "ctrl+z", pause=0.6)
+    assert archive.exists()
+
+
+def test_corbeille_et_recents(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("End", "Delete")
+    until(lambda: trash(desk) == ["c.txt"], what="corbeille")
+    desk.key("ctrl+l", "ctrl+a")
+    desk.type("trash:///")
+    desk.key("Return")
+    desk.wait_title("Corbeille")
+    desk.key("Home", pause=0.3)
+    desk.shot("corbeille")
+    desk.key("Menu", pause=0.3)
+    desk.key("r", "Return")
+    until(lambda: "c.txt" in names(folder), what="restauration")
+    desk.key("ctrl+l", "ctrl+a")
+    desk.type("recent:///")
+    desk.key("Return")
+    desk.wait_title("Récents")
+
+
+def test_theme_du_systeme(desk):
+    desk.config(theme="system", view="list", single_click=True)
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.shot("systeme")
+    # Un seul clic ouvre.
+    desk.click(330, 95)
+    desk.wait_title("Dossier")
+    assert (desk.home / ".config/hdg-files/config.toml").read_text().count("single-click = true") == 1
+
+
+def test_selection_en_ligne_de_commande(desk):
+    folder = fill(desk)
+    desk.open("--select", folder / "b.txt", title="essai")
+    desk.key("Delete")
+    until(lambda: trash(desk) == ["b.txt"], what="corbeille")
+    # Un second lancement ouvre une fenêtre dans le même programme, puis --quit ferme tout.
+    desk.start("second", [desk.window.args[0], "-w", str(folder / "Dossier")])
+    until(lambda: sorted(desk.titles()) == ["Dossier", "essai"], what="seconde fenêtre")
+    desk.start("fin", [desk.window.args[0], "--quit"])
+    until(lambda: desk.window.poll() == 0, what="arrêt")
+    until(lambda: desk.titles() == [], what="fenêtres fermées")
+
+
+def test_presse_papiers_partage(desk):
+    """Les formats que lisent Nautilus, Thunar et Dolphin."""
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("End", "ctrl+x", pause=0.3)
+    paste = lambda kind: subprocess.check_output(["wl-paste", "-n", "-t", kind], env=desk.env, text=True, timeout=5)
+    uri = (folder / "c.txt").as_uri()
+    assert paste("x-special/gnome-copied-files") == f"cut\n{uri}"
+    assert paste("text/uri-list").split() == [uri]
+    assert paste("application/x-kde-cutselection") == "1"
+    # Et ce que les autres y mettent.
+    source = desk.write("ailleurs/été.txt")
+    copy = ["wl-copy", "-t", "text/uri-list", source.as_uri() + "\r\n"]
+    subprocess.check_call(copy, env=desk.env)
+    time.sleep(0.3)
+    desk.key("ctrl+v")
+    until(lambda: "été.txt" in names(folder), what="fichier collé")
+    assert source.exists()
+
+
+def test_dossier_absent(desk):
+    folder = desk.home / "essai"
+    desk.open(folder, title="essai")
+    path = desk.shot("absent")
+    folder.mkdir()
+    desk.write("essai/a.txt")
+    desk.key("F5", pause=0.5)
+    desk.key("End", "Delete")
+    until(lambda: trash(desk) == ["a.txt"], what="dossier relu")
+    assert path.exists()
+
+
+def test_filtres_et_rectangle(desk):
+    folder = desk.home / "essai"
+    for index in range(300):
+        desk.write(f"essai/{index:03}.txt", "une aiguille" if index == 222 else "du foin")
+    desk.open(folder, title="essai")
+    # Tenu au bord, le rectangle fait défiler et prend ce qui passe.
+    desk.drag((610, 208), (320, 677), hold=1.5)
+    desk.shot("rectangle-bord")
+    desk.key("Delete")
+    until(lambda: len(trash(desk)) > 15, what="sélection au-delà de l'écran")
+    desk.key("ctrl+z")
+    until(lambda: len(names(folder)) == 300, what="annulation")
+    # Recherche dans le contenu, depuis les filtres.
+    desk.key("ctrl+f")
+    desk.type("aiguille", pause=0.5)
+    desk.click(815, 22)
+    desk.click(622, 60)
+    time.sleep(0.8)
+    desk.shot("filtres")
+    desk.click(300, 180)
+    desk.key("Delete")
+    until(lambda: trash(desk) == ["222.txt"], what="résultat du contenu")
+
+
+def test_favoris_et_permissions(desk):
+    folder = fill(desk)
+    desk.open(folder, title="essai")
+    desk.key("End", "Menu", pause=0.3)
+    desk.key("a", "Return", pause=0.4)
+    starred = desk.home / ".local/share/hdg-files/starred"
+    assert starred.read_text().strip() == (folder / "c.txt").as_uri()
+    before = (folder / "c.txt").stat().st_mode
+    desk.key("alt+Return", pause=0.6)
+    # Emplacement, application, puis les droits du propriétaire : lecture seule.
+    desk.key("Tab", "Tab", "Tab", "Down", "shift+Tab", "Return", pause=0.3)
+    until(lambda: (folder / "c.txt").stat().st_mode != before, what="permissions")
+    desk.key("Escape", pause=0.4)
+    desk.key("ctrl+z")
+    until(lambda: (folder / "c.txt").stat().st_mode == before, what="permissions rétablies")

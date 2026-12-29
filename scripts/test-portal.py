@@ -394,6 +394,18 @@ def real_portal():
         process.wait()
 
 
+def offers_files():
+    """Le portail lancé par ce scénario a remplacé celui que Qt a pu démarrer, sans sélecteur."""
+    try:
+        return bus.call_sync(
+            PORTAL, PATH, "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", ("org.freedesktop.portal.FileChooser", "version")),
+            None, Gio.DBusCallFlags.NONE, 5000, None,
+        )  # fmt: skip
+    except GLib.Error:
+        return None
+
+
 def ask_portal(method, options, press, code, names):
     global serial
     serial += 1
@@ -411,10 +423,7 @@ def ask_portal(method, options, press, code, names):
     call = lambda path, interface, name, body: bus.call_sync(  # noqa: E731
         PORTAL, path, interface, name, body, None, Gio.DBusCallFlags.NONE, 30000, None
     )
-    wait(lambda: bus.call_sync(
-        "org.freedesktop.DBus", "/", "org.freedesktop.DBus", "NameHasOwner",
-        GLib.Variant("(s)", (PORTAL,)), None, Gio.DBusCallFlags.NONE, 5000, None,
-    ).unpack()[0], "démarrage du portail")  # fmt: skip
+    wait(offers_files, "démarrage du portail")
     call(PATH, "org.freedesktop.portal.FileChooser", method, arguments)
     wait(lambda: title in windows(), "fenêtre demandée par le portail")
     settle(0.5)
