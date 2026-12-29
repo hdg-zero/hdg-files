@@ -1,0 +1,77 @@
+name: Fenêtre
+
+# Quickshell et un compositeur pèsent lourd à installer : ce flux ne tourne que si la fenêtre change.
+on:
+  push:
+    branches: [main]
+    paths: &chemins
+      - crates/**
+      - native/**
+      - tests/ui/**
+      - scripts/**
+      - Cargo.lock
+      - .qmllint.ini
+      - .github/workflows/fenetre.yml
+  pull_request:
+    branches: [main]
+    paths: *chemins
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fenetre-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fenetre:
+    name: Fenêtre et sélecteur, sans écran
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: archlinux:latest
+      options: --init
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      # Arch ne prend pas en charge les mises à jour partielles : tout est mis à jour.
+      - name: Installer les paquets
+        run: |
+          pacman -Syu --noconfirm --needed cmake dbus gcc git glib2 grim inter-font libarchive make mesa \
+            pkgconf procps-ng python-gobject python-pytest qt6-declarative qt6-svg quickshell rust \
+            shared-mime-info sway ttf-jetbrains-mono-nerd wayland wayland-protocols wl-clipboard \
+            wlr-protocols wtype xdg-desktop-portal
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compiler le programme et le module natif
+        run: |
+          scripts/build-native.sh
+          cargo build --locked
+
+      - name: Vérifier le QML
+        run: scripts/qmllint.sh
+
+      - name: Clavier, souris, tuile étroite, pannes et 100 000 fichiers
+        run: python -m pytest -q -p no:cacheprovider tests/ui
+
+      - name: Sélecteur de fichiers
+        run: scripts/test-portal.sh
+
+      # Une image vaut mieux qu'un journal pour comprendre un échec.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: captures
+          path: target/captures
+          retention-days: 3
+          if-no-files-found: ignore

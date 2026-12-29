@@ -1,22 +1,23 @@
 # Maintainer: hdg-zero
 pkgname=hdg-files
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
-pkgdesc="Gestionnaire de fichiers GTK 4 pour Arch Linux et Hyprland : rapide, annulable, proche de GNOME Fichiers"
+pkgdesc="Gestionnaire de fichiers Qt Quick pour Arch Linux et Hyprland : rapide, annulable, proche de GNOME Fichiers"
 arch=('x86_64')
 url="https://github.com/hdg-zero/hdg-files"
 license=('MIT OR Apache-2.0')
-depends=('gtk4' 'libadwaita' 'glib2' 'glibc' 'gcc-libs' 'gvfs' 'libarchive' 'shared-mime-info' 'hicolor-icon-theme' 'adwaita-icon-theme')
-makedepends=('cargo')
+depends=('glib2' 'glibc' 'hicolor-icon-theme' 'inter-font' 'libarchive' 'libgcc' 'libstdc++'
+         'qt6-base' 'qt6-declarative' 'qt6-svg' 'quickshell' 'shared-mime-info'
+         'ttf-jetbrains-mono-nerd' 'wayland')
+makedepends=('cargo' 'cmake' 'wayland-protocols')
 options=('!debug' '!lto')
 optdepends=(
     'bubblewrap: isole les programmes de vignettes (vidéos, PDF)'
     'ffmpegthumbnailer: vignettes des vidéos'
+    'gvfs: montage des clés USB et des disques, SFTP, WebDAV et FTP'
     'gvfs-smb: partages Windows'
     'gvfs-mtp: téléphones Android'
     'gvfs-gphoto2: appareils photo'
-    'inter-font: police de l'\''interface'
-    'ttf-jetbrains-mono-nerd: police des chemins'
     'xdg-desktop-portal: sélecteur de fichiers des autres applications'
     'xdg-terminal-exec: terminal par défaut'
     'hdg-disk: analyse de l'\''espace occupé par un dossier'
@@ -35,6 +36,7 @@ build() {
     export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
     export CARGO_TARGET_DIR=target
     cargo build --frozen --release --workspace
+    scripts/build-native.sh
 }
 
 check() {
@@ -47,7 +49,7 @@ check() {
 
 package() {
     cd "$srcdir/$pkgname-$pkgver"
-    scripts/install.sh --prefix /usr --destdir "$pkgdir" --binary target/release/hdg-files
+    scripts/install.sh --prefix /usr --destdir "$pkgdir" --binary target/release/hdg-files --modules target/qml
     install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md docs/ARCHITECTURE.md
     install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE-MIT LICENSE-APACHE
 }
