@@ -1,5 +1,6 @@
 """Ce que l'on voit et ce que l'on fait dans la fenêtre. Les fichiers du disque font foi."""
 
+import gzip
 import os
 import subprocess
 import time
@@ -279,6 +280,28 @@ def test_compresser_extraire(desk):
     until(lambda: not list(folder.glob(".*")), what="fin de la compression")
     desk.key("ctrl+a", "Delete", "ctrl+z", pause=0.6)
     assert archive.exists()
+
+
+def test_double_clic_extrait(desk):
+    folder = desk.home / "essai"
+    folder.mkdir()
+    (folder / "journal.txt.gz").write_bytes(gzip.compress(b"bonjour"))
+    desk.write("lot/un.txt")
+    desk.write("lot/deux.txt")
+    subprocess.check_call(["bsdtar", "-czf", folder / "lot.tar.gz", "-C", desk.home / "lot", "un.txt", "deux.txt"])
+    desk.open(folder, title="essai")
+    desk.click(*tile(0), count=2)
+    until(lambda: "journal.txt" in names(folder), what="fichier sorti du .gz")
+    assert (folder / "journal.txt").read_text() == "bonjour"
+    time.sleep(0.4)
+    desk.key("End", "Menu", pause=0.3)
+    desk.shot("menu-archive")
+    # « Extraire ici » est la première entrée.
+    desk.key("Return")
+    until(lambda: "lot" in names(folder) and names(folder / "lot") == ["deux.txt", "un.txt"], what="extraction dans un dossier")
+    time.sleep(0.4)
+    desk.key("ctrl+z")
+    until(lambda: "lot" not in names(folder), what="extraction annulée")
 
 
 def test_corbeille_et_recents(desk):

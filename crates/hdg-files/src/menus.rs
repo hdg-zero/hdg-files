@@ -140,6 +140,8 @@ fn selection(entries: &[Entry], location: &Location, searching: bool) -> Menu {
     let all_dirs = entries.iter().all(Entry::is_dir);
     let local = entries.iter().all(|e| e.file.is_native());
 
+    let extracts = entries.iter().all(launch::extracts);
+
     let mut open = Vec::new();
     if all_dirs {
         open.push(("Ouvrir", "open"));
@@ -147,7 +149,11 @@ fn selection(entries: &[Entry], location: &Location, searching: bool) -> Menu {
         open.push(("Ouvrir dans une nouvelle fenêtre", "open-window"));
     } else {
         let app = one.and_then(|e| gio::AppInfo::default_for_type(&e.content_type, false));
-        let label = app.map_or_else(|| "Ouvrir".into(), |a| format!("Ouvrir avec {}", a.name()));
+        let label = match app {
+            _ if extracts => "Extraire ici".into(),
+            Some(app) => format!("Ouvrir avec {}", app.name()),
+            None => "Ouvrir".into(),
+        };
         let mut part = vec![Item::new(label, Effect::Action("open"))];
         if one.is_some() {
             part.push(Item::new("Ouvrir avec…", Effect::Action("open-with")));
@@ -178,7 +184,10 @@ fn selection(entries: &[Entry], location: &Location, searching: bool) -> Menu {
         change.push(("Créer un lien", "link"));
         change.push(("Compresser…", "compress"));
         if entries.iter().all(|e| archive::is_archive(&e.content_type)) {
-            change.push(("Extraire ici", "extract"));
+            // Déjà en tête du menu quand ouvrir veut dire extraire.
+            if !extracts {
+                change.push(("Extraire ici", "extract"));
+            }
             change.push(("Extraire vers…", "extract-to"));
         }
     }
