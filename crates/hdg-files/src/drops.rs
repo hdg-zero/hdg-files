@@ -4,7 +4,6 @@
 //! répondu, elle redemande : un partage qui se monte devient utilisable sur place.
 
 use std::cell::{Cell, RefCell};
-use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -44,12 +43,6 @@ impl Choice {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Keys {
-    ctrl: bool,
-    shift: bool,
-}
-
 #[derive(Clone)]
 enum Target {
     Folder(gio::File),
@@ -65,7 +58,7 @@ pub struct Dragged {
     can_move: bool,
     /// Dernier choix fait. Le calculer parcourt les fichiers glissés, qui peuvent être nombreux,
     /// et interroge deux volumes : inutile tant que la souris reste au même endroit.
-    decision: RefCell<Option<(gio::File, Keys, Choice)>>,
+    decision: RefCell<Option<(gio::File, bool, Choice)>>,
 }
 
 impl Dragged {
@@ -88,7 +81,7 @@ impl Dragged {
         Self { files, known, can_move, decision: RefCell::default() }
     }
 
-    fn choose(&self, target: &Target, keys: Keys) -> Choice {
+    fn choose(&self, target: &Target, ctrl: bool) -> Choice {
         if !self.known.get() {
             return Choice::Waiting;
         }
@@ -98,49 +91,41 @@ impl Dragged {
             Target::Folder(dest) => dest,
         };
         if let Some((known, with, choice)) = &*self.decision.borrow()
-            && *with == keys
+            && *with == ctrl
             && known.equal(dest)
         {
             return *choice;
         }
-        let choice = transfer_choice(&files, dest, keys, self.can_move);
+        let choice = transfer_choice(&files, dest, ctrl, self.can_move);
         if choice != Choice::Waiting {
-            self.decision.replace(Some((dest.clone(), keys, choice)));
+            self.decision.replace(Some((dest.clone(), ctrl, choice)));
         }
         choice
     }
 }
 
-/// Déplacer sur le même volume, copier ailleurs ; Ctrl force la copie et Maj le déplacement.
-fn transfer_choice(files: &[gio::File], dest: &gio::File, keys: Keys, can_move: bool) -> Choice {
+/// Déplacer, y compris d'un volume à l'autre ; Ctrl copie.
+fn transfer_choice(files: &[gio::File], dest: &gio::File, ctrl: bool, can_move: bool) -> Choice {
     if files.is_empty() || files.iter().any(|f| f.equal(dest) || dest.has_prefix(f)) {
         return Choice::Refused;
     }
     // Un volume qui ne répond pas ne peut rien recevoir, et l'interroger figerait la fenêtre.
     // Un lien compte pour le dossier qu'il vise.
-    let volume = volume_of(dest, Links::Follow);
-    match volume {
-        Volume::Unreachable => return Choice::Waiting,
+    match native_path(dest).map(|path| probe_recent(&path, Links::Follow, UI_WAIT)) {
+        Some(Probe::Waiting) => return Choice::Waiting,
         // Signet dont le dossier a été déplacé ou supprimé : le dépôt échouerait.
-        Volume::Missing => return Choice::Refused,
-        Volume::Device(_) | Volume::Remote => {}
+        Some(Probe::Missing) => return Choice::Refused,
+        Some(Probe::Found(_)) | None => {}
     }
-    if keys.ctrl {
+    if ctrl {
         return Choice::Copy;
     }
     // Déposer un élément dans son propre dossier n'a pas d'effet utile.
-    if !keys.shift && files.iter().all(|f| f.parent().is_some_and(|p| p.equal(dest))) {
+    if files.iter().all(|f| f.parent().is_some_and(|p| p.equal(dest))) {
         return Choice::Refused;
     }
     // Une origine qui ne permet pas de déplacer garde ses fichiers.
-    if !can_move {
-        return Choice::Copy;
-    }
-    match volume_of(&files[0], Links::Keep) {
-        _ if keys.shift => Choice::Move,
-        Volume::Device(device) if volume == Volume::Device(device) => Choice::Move,
-        _ => Choice::Copy,
-    }
+    if can_move { Choice::Move } else { Choice::Copy }
 }
 
 /// Mettre à la corbeille, sauf ce qui s'y trouve déjà.
@@ -150,25 +135,6 @@ fn trash_choice(files: &[gio::File], can_move: bool) -> Choice {
         Choice::Refused
     } else {
         Choice::Move
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Volume {
-    Device(u64),
-    /// Emplacement distant, sans numéro de volume.
-    Remote,
-    Missing,
-    /// Pas de réponse à temps : partage hors de portée, disque qui démarre.
-    Unreachable,
-}
-
-fn volume_of(file: &gio::File, links: Links) -> Volume {
-    match native_path(file).map(|path| probe_recent(&path, links, UI_WAIT)) {
-        Some(Probe::Found(metadata)) => Volume::Device(metadata.dev()),
-        Some(Probe::Waiting) => Volume::Unreachable,
-        Some(Probe::Missing) => Volume::Missing,
-        None => Volume::Remote,
     }
 }
 
@@ -187,7 +153,7 @@ fn decide(
     window: &Window,
     dragged: &Dragged,
     place: DropPlace,
-    keys: Keys,
+    ctrl: bool,
 ) -> (Option<Target>, Choice, Option<usize>) {
     let page = window.page();
     let target = match place {
@@ -199,7 +165,7 @@ fn decide(
                 && let Some(folder) = page.folder_at(index)
             {
                 let target = Target::Folder(folder);
-                let choice = dragged.choose(&target, keys);
+                let choice = dragged.choose(&target, ctrl);
                 if choice != Choice::Refused {
                     return (Some(target), choice, Some(index));
                 }
@@ -211,25 +177,25 @@ fn decide(
             .and_then(|segment| target_for(&segment.location)),
         DropPlace::Sidebar(id) => app::state().sidebar.location(id).as_ref().and_then(target_for),
     };
-    let choice = target.as_ref().map_or(Choice::Refused, |t| dragged.choose(t, keys));
+    let choice = target.as_ref().map_or(Choice::Refused, |t| dragged.choose(t, ctrl));
     (target, choice, None)
 }
 
 /// Répond à un survol.
-pub fn over(window: &Rc<Window>, place: DropPlace, ctrl: bool, shift: bool) {
+pub fn over(window: &Rc<Window>, place: DropPlace, ctrl: bool) {
     let state = app::state();
     let dragged = state.dragged.borrow();
     let Some(dragged) = &*dragged else { return };
-    let (_, choice, item) = decide(window, dragged, place, Keys { ctrl, shift });
+    let (_, choice, item) = decide(window, dragged, place, ctrl);
     app::send(&json!({
         "type": "drop-choice", "window": window.id, "action": choice.name(), "item": item,
     }));
 }
 
 /// Dépôt : le choix est refait ici, celui affiché par l'interface ne fait pas foi.
-pub fn receive(window: &Rc<Window>, place: DropPlace, ctrl: bool, shift: bool) {
+pub fn receive(window: &Rc<Window>, place: DropPlace, ctrl: bool) {
     let Some(dragged) = app::state().dragged.take() else { return };
-    let (target, choice, _) = decide(window, &dragged, place, Keys { ctrl, shift });
+    let (target, choice, _) = decide(window, &dragged, place, ctrl);
     let mode = match choice {
         Choice::Refused => return,
         Choice::Waiting => {
@@ -279,18 +245,20 @@ mod tests {
         std::fs::create_dir(b.path().unwrap()).unwrap();
         let source = [b.child("x")];
         std::fs::write(source[0].path().unwrap(), "x").unwrap();
-        let none = Keys::default();
-        let (ctrl, shift) = (Keys { ctrl: true, ..none }, Keys { shift: true, ..none });
-        assert_eq!(transfer_choice(&source, &a, none, true), Choice::Move);
-        assert_eq!(transfer_choice(&source, &a, ctrl, true), Choice::Copy);
-        // L'origine garde ses fichiers : même Maj ne les déplace pas.
-        assert_eq!(transfer_choice(&source, &a, shift, false), Choice::Copy);
+        assert_eq!(transfer_choice(&source, &a, false, true), Choice::Move);
+        assert_eq!(transfer_choice(&source, &a, true, true), Choice::Copy);
+        // L'origine garde ses fichiers.
+        assert_eq!(transfer_choice(&source, &a, false, false), Choice::Copy);
+        // Un autre volume ne change rien. /proc en est toujours un.
+        let other = gio::File::for_path("/proc");
+        assert_eq!(transfer_choice(&source, &other, false, true), Choice::Move);
+        assert_eq!(transfer_choice(&source, &other, true, true), Choice::Copy);
         // Son propre dossier, sauf pour y faire une copie.
-        assert_eq!(transfer_choice(&source, &b, none, true), Choice::Refused);
-        assert_eq!(transfer_choice(&source, &b, ctrl, true), Choice::Copy);
+        assert_eq!(transfer_choice(&source, &b, false, true), Choice::Refused);
+        assert_eq!(transfer_choice(&source, &b, true, true), Choice::Copy);
         // Un dossier dans lui-même.
         let sub = b.child("sous");
-        assert_eq!(transfer_choice(std::slice::from_ref(&b), &sub, none, true), Choice::Refused);
-        assert_eq!(transfer_choice(&source, &file("absent"), none, true), Choice::Refused);
+        assert_eq!(transfer_choice(std::slice::from_ref(&b), &sub, false, true), Choice::Refused);
+        assert_eq!(transfer_choice(&source, &file("absent"), false, true), Choice::Refused);
     }
 }

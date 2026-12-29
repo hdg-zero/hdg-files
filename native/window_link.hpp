@@ -1,6 +1,6 @@
 // Deux choses que Quickshell 0.3 ne donne pas au QML :
 // - rattacher une fenêtre à celle d'une autre application (protocole xdg-foreign) ;
-// - connaître Ctrl et Maj pendant un glisser-déposer.
+// - connaître Ctrl pendant un glisser-déposer.
 //
 // API publiques de Qt et de libwayland seulement : aucune recompilation à chaque version de Qt.
 #pragma once

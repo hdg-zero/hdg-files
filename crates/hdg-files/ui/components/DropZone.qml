@@ -7,7 +7,7 @@ DropArea {
     id: root
 
     required property int windowId
-    // Lit les touches Ctrl et Maj ; absent, elles comptent comme relevées.
+    // Lit la touche Ctrl ; absent, elle compte comme relevée.
     property var keyboard: null
     property bool active: true
     // Cible sous le pointeur, dans la forme attendue par le programme.
@@ -23,13 +23,9 @@ DropArea {
 
     readonly property string transferType: "application/vnd.portal.filetransfer"
 
-    function modifiers() {
-        return keyboard?.modifiers() ?? 0;
-    }
-
     function question() {
-        const keys = modifiers();
-        return { window: windowId, place: target(), ctrl: (keys & Qt.ControlModifier) !== 0, shift: (keys & Qt.ShiftModifier) !== 0 };
+        const keys = keyboard?.modifiers() ?? 0;
+        return { window: windowId, place: target(), ctrl: (keys & Qt.ControlModifier) !== 0 };
     }
 
     function ask(again) {

@@ -3,7 +3,9 @@
 import gzip
 import os
 import subprocess
+import tempfile
 import time
+from pathlib import Path
 
 from conftest import until
 
@@ -302,6 +304,31 @@ def test_double_clic_extrait(desk):
     time.sleep(0.4)
     desk.key("ctrl+z")
     until(lambda: "lot" not in names(folder), what="extraction annulée")
+
+
+def test_depot_sur_un_autre_volume(desk):
+    """Déposer déplace, même vers un autre volume ; Ctrl copie."""
+    folder = fill(desk)
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as other:
+        assert os.stat(other).st_dev != os.stat(folder).st_dev
+        desk.write(".config/gtk-3.0/bookmarks", f"{Path(other).as_uri()} Ailleurs\n")
+        desk.open(folder, title="essai")
+        # D'abord Ctrl : sway n'annonce plus une touche tenue après le départ d'un clavier virtuel.
+        desk.drag(tile(2), (100, 184), drop=False)
+        held = subprocess.Popen(["wtype", "-M", "ctrl", "-s", "1500", "-m", "ctrl"], env=desk.env)
+        time.sleep(0.6)
+        desk.tell("-1")
+        until(lambda: names(Path(other)) == ["b.txt"], what="copie avec Ctrl")
+        held.wait()
+        time.sleep(0.4)
+        assert "b.txt" in names(folder)
+        desk.click(900, 600)
+        desk.drag(tile(1), (100, 184))
+        until(lambda: names(Path(other)) == ["a.txt", "b.txt"], what="fichier arrivé")
+        until(lambda: "a.txt" not in names(folder), what="original parti")
+        time.sleep(0.4)
+        desk.key("ctrl+z")
+        until(lambda: "a.txt" in names(folder) and names(Path(other)) == ["b.txt"], what="retour")
 
 
 def test_corbeille_et_recents(desk):
