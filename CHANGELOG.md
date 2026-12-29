@@ -2,6 +2,23 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [SemVer](https://semver.org/lang/fr/).
 
+## [0.5.0] - 2026-12-29
+
+### Ajouté
+
+- **Aperçu des PDF** : la barre d'espace affiche toutes les pages, l'une sous l'autre, à la largeur de la fenêtre. <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Page</kbd>, <kbd>Origine</kbd> et <kbd>Fin</kbd> les parcourent, <kbd>←</kbd> <kbd>→</kbd> passent au fichier voisin. Un PDF illisible ou protégé par un mot de passe est signalé.
+- **Vignettes des PDF**, sans programme externe. Les pages sont dessinées en Rust par [`hayro`](https://github.com/LaurenzV/hayro), dans un processus à part dont la mémoire est bornée : aucune dépendance système de plus.
+- Extraction des `.lz`, `.Z`, `.tar.lzma` et `.tar.Z`.
+
+### Modifié
+
+- **Glisser-déposer déplace toujours**, y compris vers un autre volume ou un partage. <kbd>Ctrl</kbd> copie ; <kbd>Maj</kbd> n'a plus d'effet. L'original n'est supprimé qu'une fois la copie complète et écrite, et <kbd>Ctrl</kbd>+<kbd>Z</kbd> le ramène. Un fichier venu d'une application qui n'autorise que la copie, comme un navigateur, est toujours copié.
+- **Ouvrir une archive l'extrait** à côté d'elle, même si une autre application est associée à ce type ; « Ouvrir avec… » permet de la choisir. Les images de disque et les paquets (`.iso`, `.deb`, `.rpm`…) gardent leur application, et « Extraire ici » dans leur menu.
+
+### Corrigé
+
+- Un fichier compressé seul (`journal.gz`, `.xz`, `.zst`, `.bz2`, `.lz4`) s'extrait : l'opération échouait toujours.
+
 ## [0.4.0] - 2026-12-29
 
 ### Modifié

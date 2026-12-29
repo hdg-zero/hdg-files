@@ -532,6 +532,33 @@ fn archives_round_trip_in_every_format() {
     }
 }
 
+/// `journal.gz` n'est pas une archive : le fichier d'origine en sort sous son nom.
+#[test]
+fn single_streams_give_back_their_file() {
+    // « bonjour », compressé par gzip.
+    const GZ: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 202, 207, 203, 202, 47, 45, 226, 2, 0, 225, 250,
+        205, 167, 8, 0, 0, 0,
+    ];
+    let tmp = sandbox();
+    let p = tmp.path();
+    for name in ["journal.txt.gz", "JOURNAL.GZ"] {
+        fs::write(p.join(name), GZ).unwrap();
+        let cancel = gio::Cancellable::new();
+        let out = archive::extract(&[file(p.join(name))], &file(p), &skip(), &cancel);
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert_eq!(fs::read_to_string(p.join(&name[..name.len() - 3])).unwrap(), "bonjour\n");
+        assert!(p.join(name).exists(), "l'archive reste");
+    }
+    // Un fichier coupé ne laisse rien.
+    fs::write(p.join("coupé.gz"), &GZ[..14]).unwrap();
+    let cancel = gio::Cancellable::new();
+    let out = archive::extract(&[file(p.join("coupé.gz"))], &file(p), &skip(), &cancel);
+    assert_eq!(out.failures.len(), 1);
+    assert!(!p.join("coupé").exists());
+    no_temporary_left(p);
+}
+
 #[test]
 fn extraction_failures_leave_nothing() {
     let tmp = sandbox();

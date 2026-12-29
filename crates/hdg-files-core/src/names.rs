@@ -6,8 +6,17 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 /// Longueur maximale d'un nom sur les systèmes de fichiers Linux, en octets.
 pub(crate) const NAME_MAX: usize = 255;
 
-const DOUBLE_EXTENSIONS: [&str; 7] =
-    [".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar.lz4", ".tar.lz", ".tar.br"];
+const DOUBLE_EXTENSIONS: [&str; 9] = [
+    ".tar.gz",
+    ".tar.xz",
+    ".tar.zst",
+    ".tar.bz2",
+    ".tar.lz4",
+    ".tar.lz",
+    ".tar.lzma",
+    ".tar.z",
+    ".tar.br",
+];
 
 /// Renvoie la raison pour laquelle `name` est refusé, ou `None` s'il est utilisable.
 pub fn problem(name: &str) -> Option<&'static str> {

@@ -24,11 +24,12 @@ La [documentation interactive](https://hdg-zero.github.io/hdg-files/) présente 
 | **Rust 2024** | Sûreté mémoire et parallélisme sans course de données, là où une erreur coûte des fichiers. Le moteur interdit tout code `unsafe`. | C (Nautilus) |
 | **Qt Quick avec Quickshell** | Socle et style communs aux outils hdg et au bureau hdg-hyprland : sur un système qui l'a déjà, l'interface n'ajoute presque rien. Wayland natif, méthodes de saisie, glisser-déposer entre applications, rendu logiciel fluide. | GTK 4 et libadwaita, utilisés jusqu'à la version 0.3 : plus de 100 Mo de dépendances propres à cette seule application |
 | **Interface dans un autre processus** | Le programme Rust garde l'état et les opérations. Une panne de l'interface n'interrompt aucune copie. | Lier Qt à Rust, ou écrire la logique en QML |
-| **Module natif d'environ 60 lignes de C++** | Quickshell ne sait ni rattacher une fenêtre à celle d'une autre application, ni dire si Ctrl ou Maj est tenue pendant un glissement. API publique de Qt uniquement. | Un sélecteur non rattaché |
+| **Module natif d'environ 60 lignes de C++** | Quickshell ne sait ni rattacher une fenêtre à celle d'une autre application, ni dire si Ctrl est tenue pendant un glissement. API publique de Qt uniquement. | Un sélecteur non rattaché |
 | **Pictogrammes de police** | Une seule police, déjà présente sur le bureau, remplace un thème d'icônes complet. Les icônes des applications viennent toujours du thème installé. | `adwaita-icon-theme` |
 | **GIO et GVfs** | Montages, SMB, SFTP, MTP et associations de fichiers partagés avec le reste du bureau. GVfs est optionnel : sans lui, « Réseau » disparaît et le reste fonctionne. | Clients réseau maison |
 | **Corbeille sans GVfs** | Connaître le fichier `.trashinfo` exact rend l'annulation sûre. | `g_file_trash`, qui ne dit pas où l'élément est allé |
-| **`bsdtar`** | Lit et écrit tous les formats courants, présent sur tout Arch (dépendance de pacman), dans un processus séparé. | Une bibliothèque par format |
+| **`bsdtar` et `bsdcat`** | Lit et écrit tous les formats courants, présent sur tout Arch (dépendance de pacman), dans un processus séparé. | Une bibliothèque par format |
+| **`hayro`** pour les PDF | Dessine en Rust, sans code `unsafe` dans le moteur de rendu, et se compile avec le programme : aucun paquet de plus. Rapide : 10 à 25 ms par page. | Poppler, une bibliothèque C++ exposée à des fichiers non fiables ; Qt PDF, livré par Arch avec tout Qt WebEngine |
 | **TOML** | Préférences lisibles, à versionner avec les dotfiles. | GSettings |
 
 ## Composants
@@ -53,6 +54,7 @@ flowchart TB
         trash["trash.rs"]
         archive["archive.rs"]
         thumbnail["thumbnail.rs"]
+        pdf["pdf.rs<br>lecteur dans un processus à part"]
         chooser["chooser/, portals_conf.rs<br>demandes du portail, activation"]
         probe["probe.rs<br>métadonnées, attente bornée"]
         fsutil["fsutil.rs<br>reflink, renommage atomique"]
@@ -62,7 +64,7 @@ flowchart TB
     window --> jobs
     portal --> page & chooser
     page --> listing & search & thumbs
-    thumbs --> thumbnail
+    thumbs --> thumbnail --> pdf
     jobs --> ops & archive
     ops --> trash & fsutil
     trash --> fsutil & probe
@@ -71,7 +73,7 @@ flowchart TB
 
 **Une règle** : le thread de l'interface ne touche jamais au disque pour lire un dossier, chercher ou copier. Le moteur ne connaît pas l'interface ; il signale sa progression et pose ses questions par le trait `Observer`, ce qui permet de le tester sans écran.
 
-Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour choisir entre déplacer et copier au survol d'un dossier, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué.
+Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour savoir si le dossier survolé peut recevoir un dépôt, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué.
 
 ## Interface et pont
 
@@ -128,13 +130,14 @@ Toutes les cibles (vue, barre de chemin, barre latérale) partagent `drops.rs`. 
 
 | Situation | Réponse |
 | :--- | :--- |
-| Même volume, autre volume | Déplacer, copier. Ctrl force la copie, Maj le déplacement. |
+| Dossier de n'importe quel volume | Déplacer. Ctrl copie. Entre deux volumes, l'original n'est supprimé qu'après une [copie complète](#copier-et-déplacer). |
+| Origine qui n'autorise que la copie, par exemple un navigateur | Copier |
 | Volume sans réponse | Refus, puis nouvelle demande toutes les 50 ms : la cible s'active sans que la souris bouge. |
 | Dossier disparu, dossier où se trouvent déjà les fichiers, élément déposé dans lui-même ou déjà à la corbeille | Refus |
 
 - Le choix est gardé tant que la souris reste sur la même cible avec les mêmes touches : la liste des fichiers glissés n'est pas relue à chaque mouvement.
 - Les actions que l'origine propose sont lues à l'entrée dans la fenêtre : pendant le survol, sous Wayland, on ne voit plus que l'action retenue pour la cible précédente.
-- Ctrl et Maj sont lus par le module natif : pendant un glissement, QML ne distingue pas Maj d'une absence de touche.
+- Ctrl est lu par le module natif : pendant un glissement, QML ne donne pas l'état des touches.
 - Un fichier venu d'une application Flatpak passe par le portail `FileTransfer`, dans les deux sens.
 
 La barre latérale est recalculée à chaque montage, signet modifié ou opération terminée. Elle compare alors les lignes voulues aux lignes affichées et ne remplace que la partie qui diffère : une ligne survolée ou visée par un dépôt garde son état. Les dossiers des signets sont vérifiés en une seule tâche, sans interroger les partages, ce qui lancerait leur montage.
@@ -222,15 +225,42 @@ Un fichier téléchargé est traité avant même d'être ouvert : son nom, son t
 flowchart LR
     file[Fichier visible] --> type{Type}
     type -- "PNG, JPEG, WebP, GIF…" --> rust["Décodeur Rust<br>512 Mio au plus"]
-    type -- "vidéo, PDF…" --> sandbox["bubblewrap<br>sans réseau, sans dossier personnel,<br>20 s au plus"]
+    type -- "PDF" --> pdf["Lecteur de PDF en Rust<br>processus à part, 2 Gio,<br>aucun fichier à ouvrir, 20 s au plus"]
+    type -- "vidéo…" --> sandbox["bubblewrap<br>sans réseau, sans dossier personnel,<br>20 s au plus"]
     sandbox --> png[PNG relu par le décodeur Rust]
     rust --> cache[("~/.cache/thumbnails<br>partagé avec le bureau")]
     png --> cache
+    pdf --> cache
 ```
 
 Les vignettes affichées occupent au plus 64 Mio, hors éléments visibles : les plus anciennes sont relues du cache au besoin.
 
-Sans `bubblewrap`, les programmes externes ne sont pas lancés du tout. Par défaut, aucune vignette n'est créée pour un emplacement distant. Les archives sont extraites par `bsdtar` dans un nouveau dossier : il retire la racine des chemins absolus, refuse `..` et n'écrit pas à travers un lien symbolique. Un fichier exécutable s'ouvre avec son application ; il n'est jamais lancé.
+Sans `bubblewrap`, les programmes externes ne sont pas lancés du tout. Par défaut, aucune vignette n'est créée pour un emplacement distant. Une archive s'extrait quand on l'ouvre, sauf une image de disque ou un paquet, qui ont d'autres usages. Les archives sont extraites par `bsdtar` dans un nouveau dossier : il retire la racine des chemins absolus, refuse `..` et n'écrit pas à travers un lien symbolique. Un flux compressé seul (`journal.gz`) n'est pas une archive pour `bsdtar` : `bsdcat`, du même paquet, le décompresse. Un fichier exécutable s'ouvre avec son application ; il n'est jamais lancé.
+
+### Lecteur de PDF
+
+`pdf.rs` relance le programme avec `--pdf-worker` et le chemin du document. Ce processus lit le fichier entier, puis s'interdit d'en ouvrir ou d'en écrire un autre (`RLIMIT_NOFILE` et `RLIMIT_FSIZE` à zéro) ; sa mémoire est limitée à 2 Gio. Il répond par des pixels bruts sur sa sortie standard.
+
+```mermaid
+sequenceDiagram
+    participant Q as Interface
+    participant R as hdg-files
+    participant W as Lecteur de PDF
+    R->>W: lancement, avec le chemin
+    W-->>R: dimensions des pages, ou refus
+    R-->>Q: proportions des pages
+    loop pages à l'écran et voisines
+        Q->>R: page, largeur en pixels
+        R->>W: page, largeur
+        W-->>R: pixels
+        R-->>Q: adresse d'un PNG du dossier privé
+    end
+    Note over R,W: aperçu fermé : lecteur arrêté, images effacées
+```
+
+- Une page qui échoue ou dépasse 20 secondes arrête le lecteur ; la suivante en a un neuf.
+- La dernière page demandée est dessinée d'abord, et 16 images au plus sont gardées.
+- Un document de plus de 512 Mio est refusé ; seules les 20 000 premières pages sont montrées.
 
 ## Intégration au bureau
 
@@ -294,9 +324,10 @@ Le sélecteur n'écrit jamais le fichier choisi. Entre sa réponse et l'écritur
 
 ## Tests et mesures
 
-- `tests/ui` : la vraie fenêtre dans une session `sway` sans écran, avec clavier et souris virtuels : opérations annulées et rétablies, glisser-déposer, onglets, tuile étroite, noms hostiles, 100 000 fichiers, interface tuée puis relancée. Les fichiers du disque font foi, et toute erreur QML fait échouer l'essai. GVfs y est coupé.
+- `tests/ui` : la vraie fenêtre dans une session `sway` sans écran, avec clavier et souris virtuels : opérations annulées et rétablies, glisser-déposer entre deux volumes, extraction, aperçu d'un PDF, onglets, tuile étroite, noms hostiles, 100 000 fichiers, interface tuée puis relancée. Les fichiers du disque font foi, et toute erreur QML fait échouer l'essai. GVfs y est coupé.
 - `scripts/test-portal.sh` : le sélecteur piloté au clavier dans une session `sway` sans écran, sur un bus D-Bus privé (ouvrir, enregistrer, annuler, `Close`, demandes simultanées, appelant disparu), puis à travers le vrai `xdg-desktop-portal`.
 - `crates/hdg-files-core/tests/ops.rs` : scénarios complets sur de vrais dossiers (conflits, fusion, volumes différents, arrêt en cours de route), chacun annulé puis rétabli, avec comparaison de l'arborescence.
+- `crates/hdg-files/tests/pdf.rs` : le lecteur de PDF dans son vrai processus.
 - Tests unitaires des noms, du tri, de la corbeille, des vignettes, des préférences, de la recherche et du presse-papiers.
 - Le test de déplacement entre volumes utilise `/dev/shm` et s'ignore s'il est absent.
 

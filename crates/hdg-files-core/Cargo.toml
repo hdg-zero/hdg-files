@@ -11,6 +11,7 @@ description = "Moteur de hdg-files : opérations, annulation, corbeille, recherc
 [dependencies]
 gio.workspace = true
 glib.workspace = true
+hayro.workspace = true
 ignore.workspace = true
 image.workspace = true
 md-5.workspace = true

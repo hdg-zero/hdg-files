@@ -83,6 +83,12 @@ def search(desk):
     shoot(desk, "recherche")
 
 
+def document(desk):
+    desk.open("--select", desk.home / "Documents/Contrat.pdf", title="Documents")
+    desk.key("space", pause=1)
+    shoot(desk, "pdf")
+
+
 def picker(desk):
     desk.start("service", [conftest.PROGRAM, "--portal-service"])
     # Octet par octet : gdbus altère les chaînes d'octets (b'…').
@@ -103,7 +109,7 @@ def picker(desk):
 
 if __name__ == "__main__":
     conftest.build_mouse()
-    for work in (grid, listing, conflict, batch, search):
+    for work in (grid, listing, conflict, batch, search, document):
         session(work)
     session(picker, (1100, 760))
     for image in IMAGES.glob("*.png"):

@@ -30,7 +30,7 @@ pub const FORMATS: [Format; 4] = [
     Format { extension: ".7z", label: "Compact, multiplateforme" },
 ];
 
-const ARCHIVE_TYPES: [&str; 30] = [
+const ARCHIVE_TYPES: [&str; 33] = [
     "application/zip",
     "application/x-7z-compressed",
     "application/vnd.rar",
@@ -45,6 +45,7 @@ const ARCHIVE_TYPES: [&str; 30] = [
     "application/x-lzma-compressed-tar",
     "application/x-lzip-compressed-tar",
     "application/x-lz4-compressed-tar",
+    "application/x-tarz",
     "application/x-bzip",
     "application/x-bzip2",
     "application/bzip2",
@@ -52,6 +53,8 @@ const ARCHIVE_TYPES: [&str; 30] = [
     "application/zstd",
     "application/x-lz4",
     "application/x-lzma",
+    "application/x-lzip",
+    "application/x-compress",
     "application/x-cpio",
     "application/x-xar",
     "application/x-lha",
@@ -67,10 +70,28 @@ pub fn is_archive(content_type: &str) -> bool {
     is_one_of(content_type, &ARCHIVE_TYPES)
 }
 
-/// Un flux compressé seul (`journal.gz`) n'est pas une archive : bsdtar le lit en mode `raw`.
+/// Paquets et images de disque : on peut les extraire, mais les ouvrir veut dire autre chose.
+const OTHER_USES: [&str; 6] = [
+    "application/vnd.debian.binary-package",
+    "application/x-rpm",
+    "application/x-cd-image",
+    "application/vnd.efi.iso",
+    "application/x-archive",
+    "application/x-cpio",
+];
+
+/// Ouvrir ce fichier veut-il dire l'extraire ?
+pub fn opens_by_extracting(content_type: &str) -> bool {
+    is_archive(content_type) && !is_one_of(content_type, &OTHER_USES)
+}
+
+/// Un flux compressé seul (`journal.gz`) n'est pas une archive : bsdtar le refuse, `bsdcat` le lit.
 fn is_single_stream(name: &str) -> bool {
     let (_, ext) = names::split_extension(name);
-    matches!(ext.to_ascii_lowercase().as_str(), ".gz" | ".xz" | ".zst" | ".bz2" | ".lz4" | ".lzma")
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        ".gz" | ".xz" | ".zst" | ".bz2" | ".lz4" | ".lzma" | ".lz" | ".z"
+    )
 }
 
 /// Crée `dir/name` à partir de `files`, qui doivent être dans le même dossier.
@@ -228,14 +249,17 @@ fn extract_inner(
 
 fn decompress_stream(source: &Path, target: &Path, cancel: &gio::Cancellable) -> Result<()> {
     let output = std::fs::File::create_new(target)?;
-    let mut command = bsdtar();
-    command.args(["-x", "-O", "--format", "raw", "-f"]).arg(source);
-    command.stdin(Stdio::null()).stdout(output);
+    let mut command = libarchive("bsdcat");
+    command.arg(source).stdin(Stdio::null()).stdout(output);
     run(command, Vec::new(), cancel, |_| {})
 }
 
 fn bsdtar() -> Command {
-    let mut command = Command::new("bsdtar");
+    libarchive("bsdtar")
+}
+
+fn libarchive(program: &str) -> Command {
+    let mut command = Command::new(program);
     // Noms accentués corrects et messages stables, quelle que soit la langue de la session.
     command.env("LC_ALL", "C.UTF-8").stdout(Stdio::null()).stderr(Stdio::piped());
     command
@@ -276,7 +300,7 @@ fn run(
     check(cancel)?;
     let mut child = command.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            Error::msg("bsdtar est introuvable : installez le paquet libarchive")
+            Error::msg("bsdtar ou bsdcat est introuvable : installez le paquet libarchive")
         } else {
             e.into()
         }
@@ -317,7 +341,7 @@ fn run(
     if status?.success() {
         return Ok(());
     }
-    let detail = last.trim_start_matches("bsdtar: ").trim();
+    let detail = last.trim_start_matches("bsdtar: ").trim_start_matches("bsdcat: ").trim();
     if detail.to_ascii_lowercase().contains("passphrase") {
         return Err(Error::msg(
             "Les archives protégées par mot de passe ne sont pas prises en charge",
@@ -326,5 +350,5 @@ fn run(
     if detail.contains("No space left") {
         return Err(Error::NoSpace("Espace disque insuffisant".into()));
     }
-    Err(Error::msg(format!("Échec de bsdtar : {detail}")))
+    Err(Error::msg(format!("Échec de l'extraction ou de la compression : {detail}")))
 }

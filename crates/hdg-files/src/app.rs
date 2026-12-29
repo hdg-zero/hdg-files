@@ -252,13 +252,14 @@ pub fn handle(request: Request) {
         Request::DragEnter { uris, transfer, can_move } => {
             state.dragged.replace(Some(Dragged::new(&uris, transfer, can_move)));
         }
-        Request::DragOver { window: id, place, ctrl, shift } => {
-            with(window(id), |w| drops::over(w, place, ctrl, shift));
+        Request::DragOver { window: id, place, ctrl } => {
+            with(window(id), |w| drops::over(w, place, ctrl));
         }
-        Request::Drop { window: id, place, ctrl, shift } => {
-            with(window(id), |w| drops::receive(w, place, ctrl, shift));
+        Request::Drop { window: id, place, ctrl } => {
+            with(window(id), |w| drops::receive(w, place, ctrl));
         }
         Request::PreviewStep { by } => preview::step(by),
+        Request::PreviewPage { turn, page, width } => preview::page(turn, page, width),
         Request::PreviewClose => preview::close(),
         Request::PreviewOpen => preview::open_shown(),
         Request::PickerName { window: id, text } => {

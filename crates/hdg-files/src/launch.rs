@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 
 use gio::prelude::*;
-use hdg_files_core::{Entry, archive};
+use hdg_files_core::{Entry, Kind, archive};
 
 use crate::window::Window;
 use crate::{app, dialogs, jobs};
@@ -15,18 +15,19 @@ pub fn open(window: &Rc<Window>, entries: &[Entry]) {
     let mut groups: Vec<(gio::AppInfo, Vec<gio::File>)> = Vec::new();
     let mut unknown: Option<(Vec<gio::File>, &str)> = None;
     for entry in entries {
+        // Une archive s'extrait à côté d'elle. « Ouvrir avec… » reste possible.
+        if extracts(entry) {
+            if let Some(parent) = entry.file.parent() {
+                jobs::extract(window, vec![entry.file.clone()], parent);
+            }
+            continue;
+        }
         let app = gio::AppInfo::default_for_type(&entry.content_type, false);
         match app {
             Some(app) => match groups.iter_mut().find(|(a, _)| a.equal(&app)) {
                 Some((_, files)) => files.push(entry.file.clone()),
                 None => groups.push((app, vec![entry.file.clone()])),
             },
-            // Sans application dédiée, une archive s'extrait sur place.
-            None if archive::is_archive(&entry.content_type) => {
-                if let Some(parent) = entry.file.parent() {
-                    jobs::extract(window, vec![entry.file.clone()], parent);
-                }
-            }
             // Une seule question à la fois, pour les fichiers du même type que le premier.
             None => match &mut unknown {
                 Some((files, kind)) if *kind == entry.content_type => {
@@ -43,6 +44,13 @@ pub fn open(window: &Rc<Window>, entries: &[Entry]) {
     if let Some((files, content_type)) = unknown {
         dialogs::open_with(window, files, content_type);
     }
+}
+
+/// Ouvrir cet élément l'extrait-il ? bsdtar ne lit que les disques locaux.
+pub fn extracts(entry: &Entry) -> bool {
+    entry.kind == Kind::File
+        && entry.file.is_native()
+        && archive::opens_by_extracting(&entry.content_type)
 }
 
 pub fn with(window: &Rc<Window>, app: &gio::AppInfo, files: &[gio::File]) {

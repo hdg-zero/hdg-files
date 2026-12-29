@@ -1,7 +1,7 @@
 //! Vignettes FreeDesktop, partagées avec les autres applications (`~/.cache/thumbnails`).
 //!
 //! Les images courantes sont décodées en Rust, dans le processus : aucun décodeur C n'est exposé
-//! à un fichier piégé. Les autres types passent par les programmes de `/usr/share/thumbnailers`,
+//! à un fichier piégé. Un PDF est dessiné par [`pdf`], dans un processus à part. Les autres types passent par les programmes de `/usr/share/thumbnailers`,
 //! enfermés dans `bwrap` sans réseau ni accès au dossier personnel.
 
 use std::fs;
@@ -17,7 +17,7 @@ use md5::{Digest, Md5};
 
 use crate::entry::is_one_of;
 use crate::error::{Error, Result};
-use crate::fsutil;
+use crate::{fsutil, pdf};
 
 const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Mémoire maximale pour décoder une image : une photo de 100 Mpx passe, une bombe non.
@@ -59,7 +59,9 @@ impl Size {
 
 /// Le type a-t-il une chance d'avoir une vignette ?
 pub fn supported(content_type: &str) -> bool {
-    is_one_of(content_type, &NATIVE_TYPES) || external_for(content_type).is_some()
+    is_one_of(content_type, &NATIVE_TYPES)
+        || pdf::is_pdf(content_type)
+        || external_for(content_type).is_some()
 }
 
 /// Lit la vignette en cache si elle est à jour, sinon la crée et l'enregistre.
@@ -88,6 +90,8 @@ pub fn load(
     }
     let created = if is_one_of(content_type, &NATIVE_TYPES) {
         decode(path, size.pixels())
+    } else if pdf::is_pdf(content_type) {
+        pdf::Document::open(path).and_then(|mut document| document.thumbnail(size.pixels()))
     } else {
         match external_for(content_type) {
             Some(program) => program.run(path, uri, size.pixels()),

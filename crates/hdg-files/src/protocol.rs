@@ -172,17 +172,21 @@ pub enum Request {
         window: u64,
         place: DropPlace,
         ctrl: bool,
-        shift: bool,
     },
     Drop {
         window: u64,
         place: DropPlace,
         ctrl: bool,
-        shift: bool,
     },
 
     PreviewStep {
         by: i32,
+    },
+    /// Page d'un PDF affichée à l'écran, pour une largeur en pixels.
+    PreviewPage {
+        turn: u64,
+        page: usize,
+        width: u32,
     },
     PreviewClose,
     PreviewOpen,
@@ -284,10 +288,7 @@ mod tests {
         assert!(matches!(parse(r#"{"method":"hello"}"#), Some(Request::Hello)));
         assert!(parse(r#"{"method":"action","window":1,"name":"trash"}"#).is_some());
         assert!(
-            parse(
-                r#"{"method":"drag-over","window":1,"place":{"view":3},"ctrl":true,"shift":false}"#
-            )
-            .is_some()
+            parse(r#"{"method":"drag-over","window":1,"place":{"view":3},"ctrl":true}"#).is_some()
         );
         assert!(parse(r#"{"method":"menu","window":1,"place":"main"}"#).is_some());
         for bad in [
