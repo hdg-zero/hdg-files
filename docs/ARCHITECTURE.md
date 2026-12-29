@@ -4,6 +4,7 @@ La [documentation interactive](https://hdg-zero.github.io/hdg-files/) présente 
 
 - [Choix techniques](#choix-techniques)
 - [Composants](#composants)
+- [Interface et pont](#interface-et-pont)
 - [Afficher un dossier](#afficher-un-dossier)
 - [Glisser-déposer et barre latérale](#glisser-déposer-et-barre-latérale)
 - [Copier et déplacer](#copier-et-déplacer)
@@ -21,8 +22,11 @@ La [documentation interactive](https://hdg-zero.github.io/hdg-files/) présente 
 | Choix | Raison | Écarté |
 | :--- | :--- | :--- |
 | **Rust 2024** | Sûreté mémoire et parallélisme sans course de données, là où une erreur coûte des fichiers. Le moteur interdit tout code `unsafe`. | C (Nautilus) |
-| **GTK 4 et libadwaita** | Ergonomie de GNOME, Wayland natif, listes recyclées, méthodes de saisie, accessibilité, glisser-déposer entre applications. | egui, Iced, Qt |
-| **GIO et GVfs** | Montages, SMB, SFTP, MTP et associations de fichiers partagés avec le reste du bureau. | Clients réseau maison |
+| **Qt Quick avec Quickshell** | Socle et style communs aux outils hdg et au bureau hdg-hyprland : sur un système qui l'a déjà, l'interface n'ajoute presque rien. Wayland natif, méthodes de saisie, glisser-déposer entre applications, rendu logiciel fluide. | GTK 4 et libadwaita, utilisés jusqu'à la version 0.3 : plus de 100 Mo de dépendances propres à cette seule application |
+| **Interface dans un autre processus** | Le programme Rust garde l'état et les opérations. Une panne de l'interface n'interrompt aucune copie. | Lier Qt à Rust, ou écrire la logique en QML |
+| **Module natif d'environ 60 lignes de C++** | Quickshell ne sait ni rattacher une fenêtre à celle d'une autre application, ni dire si Ctrl ou Maj est tenue pendant un glissement. API publique de Qt uniquement. | Un sélecteur non rattaché |
+| **Pictogrammes de police** | Une seule police, déjà présente sur le bureau, remplace un thème d'icônes complet. Les icônes des applications viennent toujours du thème installé. | `adwaita-icon-theme` |
+| **GIO et GVfs** | Montages, SMB, SFTP, MTP et associations de fichiers partagés avec le reste du bureau. GVfs est optionnel : sans lui, « Réseau » disparaît et le reste fonctionne. | Clients réseau maison |
 | **Corbeille sans GVfs** | Connaître le fichier `.trashinfo` exact rend l'annulation sûre. | `g_file_trash`, qui ne dit pas où l'élément est allé |
 | **`bsdtar`** | Lit et écrit tous les formats courants, présent sur tout Arch (dépendance de pacman), dans un processus séparé. | Une bibliothèque par format |
 | **TOML** | Préférences lisibles, à versionner avec les dotfiles. | GSettings |
@@ -31,10 +35,12 @@ La [documentation interactive](https://hdg-zero.github.io/hdg-files/) présente 
 
 ```mermaid
 flowchart TB
-    subgraph ui["hdg-files (thread principal GTK)"]
+    qml["ui/<br>Qt Quick, dans Quickshell"]
+    subgraph ui["hdg-files (thread principal)"]
+        bridge["bridge.rs, protocol.rs<br>processus de l'interface, demandes admises"]
         app["app.rs<br>état partagé, préférences, piles d'annulation"]
         window["window.rs<br>onglets, barre de chemin, barre latérale"]
-        page["page/<br>modèle, vues, entrées, dépôts, chargement"]
+        page["page/<br>modèle, sélection, lignes visibles, chargement"]
         jobs["jobs.rs<br>file des opérations, conflits, messages"]
         thumbs["thumbs.rs<br>file des vignettes visibles"]
         dbus["dbus.rs<br>FileManager1"]
@@ -51,6 +57,7 @@ flowchart TB
         probe["probe.rs<br>métadonnées, attente bornée"]
         fsutil["fsutil.rs<br>reflink, renommage atomique"]
     end
+    qml <--> bridge <--> app
     dbus --> app --> window --> page
     window --> jobs
     portal --> page & chooser
@@ -62,9 +69,34 @@ flowchart TB
     page --> probe
 ```
 
-**Une règle** : le thread de l'interface ne touche jamais au disque pour lire un dossier, chercher ou copier. Le moteur ne connaît pas GTK ; il signale sa progression et pose ses questions par le trait `Observer`, ce qui permet de le tester sans écran.
+**Une règle** : le thread de l'interface ne touche jamais au disque pour lire un dossier, chercher ou copier. Le moteur ne connaît pas l'interface ; il signale sa progression et pose ses questions par le trait `Observer`, ce qui permet de le tester sans écran.
 
 Un simple `stat` compte aussi : sur un partage injoignable ou un automontage systemd hors de portée, il peut bloquer des dizaines de secondes. Quand l'interface a besoin d'une métadonnée, par exemple pour choisir entre déplacer et copier au survol d'un dossier, elle passe par `probe.rs` : la lecture se fait dans un thread, l'attente est bornée à 50 ms et au plus un thread par chemin reste bloqué.
+
+## Interface et pont
+
+```mermaid
+sequenceDiagram
+    participant R as hdg-files (Rust)
+    participant Q as Quickshell (QML)
+    R->>Q: lancement à la première fenêtre
+    Q->>R: hello
+    R-->>Q: préférences, lieux, fenêtres, page affichée
+    Q->>R: range (lignes visibles)
+    R-->>Q: ces lignes seulement
+    Q->>R: press, open, action…
+    R-->>Q: ce qui a changé
+    Note over R,Q: dernière fenêtre fermée : les deux s'arrêtent
+```
+
+- Les deux processus échangent des lignes JSON par une socket Unix, dans un dossier temporaire que seul l'utilisateur peut lire.
+- **L'interface affiche, le programme décide.** `protocol.rs` énumère les demandes admises ; un champ inconnu ou mal typé fait refuser la demande entière. Aucune ne contient de commande, et un élément affiché est désigné par son rang. Seuls un chemin saisi et les adresses d'un dépôt arrivent en toutes lettres.
+- La vue ne connaît qu'un nombre d'éléments. Elle recycle quelques dizaines d'emplacements et demande les lignes visibles, avec une marge : 100 000 fichiers ne traversent jamais le pont.
+- Tout texte venu de l'extérieur (nom de fichier, titre d'une demande) est affiché en `Text.PlainText`.
+- Aucun effet ne dépend d'un shader : l'interface est la même avec `QT_QUICK_BACKEND=software`.
+- Si l'interface s'arrête par accident, elle est relancée et reçoit de nouveau tout l'état. Une interface qui s'arrête en moins de 3 secondes n'est pas relancée.
+- Le presse-papiers est tenu par Rust, avec le protocole Wayland `data-control` : il propose les formats de Nautilus, Thunar et Dolphin, et reste lisible quand l'interface est relancée.
+- Le mode clair ou sombre du bureau est lu dans le portail XDG, seulement avec le thème « Système ».
 
 ## Afficher un dossier
 
@@ -92,7 +124,7 @@ sequenceDiagram
 
 ## Glisser-déposer et barre latérale
 
-Toutes les cibles (vue, barre de chemin, barre latérale) partagent `page/drops.rs`. Une cible est surlignée si, et seulement si, elle accepterait le dépôt.
+Toutes les cibles (vue, barre de chemin, barre latérale) partagent `drops.rs`. Une cible est surlignée si, et seulement si, elle accepterait le dépôt.
 
 | Situation | Réponse |
 | :--- | :--- |
@@ -101,8 +133,9 @@ Toutes les cibles (vue, barre de chemin, barre latérale) partagent `page/drops.
 | Dossier disparu, dossier où se trouvent déjà les fichiers, élément déposé dans lui-même ou déjà à la corbeille | Refus |
 
 - Le choix est gardé tant que la souris reste sur la même cible avec les mêmes touches : la liste des fichiers glissés n'est pas relue à chaque mouvement.
-- `Drop::actions` n'est lu qu'au dépôt. Pendant le survol, sous Wayland, il contient l'action retenue pour la cible précédente, et non celles que l'origine propose.
-- GTK fige l'état `:hover` pendant un glissement. La classe `dragging` de la fenêtre l'efface, et `drop.css`, chargé en dernier, l'emporte sur les thèmes.
+- Les actions que l'origine propose sont lues à l'entrée dans la fenêtre : pendant le survol, sous Wayland, on ne voit plus que l'action retenue pour la cible précédente.
+- Ctrl et Maj sont lus par le module natif : pendant un glissement, QML ne distingue pas Maj d'une absence de touche.
+- Un fichier venu d'une application Flatpak passe par le portail `FileTransfer`, dans les deux sens.
 
 La barre latérale est recalculée à chaque montage, signet modifié ou opération terminée. Elle compare alors les lignes voulues aux lignes affichées et ne remplace que la partie qui diffère : une ligne survolée ou visée par un dépôt garde son état. Les dossiers des signets sont vérifiés en une seule tâche, sans interroger les partages, ce qui lancerait leur montage.
 
@@ -240,8 +273,10 @@ sequenceDiagram
 | Choix | Raison |
 | :--- | :--- |
 | Processus séparé, lancé par D-Bus | Une panne du sélecteur ne ferme pas le gestionnaire de fichiers. Aucune mémoire occupée sans demande. |
-| Même `Page`, même barre latérale et même barre de chemin | Le trait `Host` relie une page à sa fenêtre. Dans le sélecteur, les actions qui suppriment, déplacent ou renomment n'existent pas, au lieu d'être masquées. |
-| Sans `GtkApplication`, portails coupés pour GTK et libadwaita | `xdg-desktop-portal` attend ce service pour démarrer. Une bibliothèque qui interrogerait le portail à ce moment bloquerait les deux jusqu'au délai de D-Bus. |
+| Même `Page`, même barre latérale et même barre de chemin | Dans le sélecteur, les actions qui suppriment, déplacent ou renomment n'existent pas, au lieu d'être masquées. |
+| Aucune question au portail pendant le démarrage du service | `xdg-desktop-portal` attend ce service pour démarrer : l'interroger à ce moment bloquerait les deux jusqu'au délai de D-Bus. |
+| Interface lancée à la demande, arrêtée avec la dernière fenêtre | Le service sans demande n'occupe qu'une dizaine de Mio. |
+| Fenêtre rattachée par `xdg-foreign` avant son premier affichage | Le compositeur la place d'emblée sur l'application qui demande. Sans identifiant valide, elle s'ouvre seule. |
 | `portal.toml` séparé de `config.toml` | Deux processus n'écrivent pas le même fichier. Thème et fichiers cachés viennent de `config.toml`, relu à chaque demande. |
 | Activation par `--set-portal`, jamais implicite | Un fichier `portals.conf` personnel remplace celui du système : la ligne `default` y est recopiée, pour garder la capture d'écran. |
 
@@ -259,6 +294,7 @@ Le sélecteur n'écrit jamais le fichier choisi. Entre sa réponse et l'écritur
 
 ## Tests et mesures
 
+- `tests/ui` : la vraie fenêtre dans une session `sway` sans écran, avec clavier et souris virtuels : opérations annulées et rétablies, glisser-déposer, onglets, tuile étroite, noms hostiles, 100 000 fichiers, interface tuée puis relancée. Les fichiers du disque font foi, et toute erreur QML fait échouer l'essai. GVfs y est coupé.
 - `scripts/test-portal.sh` : le sélecteur piloté au clavier dans une session `sway` sans écran, sur un bus D-Bus privé (ouvrir, enregistrer, annuler, `Close`, demandes simultanées, appelant disparu), puis à travers le vrai `xdg-desktop-portal`.
 - `crates/hdg-files-core/tests/ops.rs` : scénarios complets sur de vrais dossiers (conflits, fusion, volumes différents, arrêt en cours de route), chacun annulé puis rétabli, avec comparaison de l'arborescence.
 - Tests unitaires des noms, du tri, de la corbeille, des vignettes, des préférences, de la recherche et du presse-papiers.
@@ -276,11 +312,27 @@ Le sélecteur n'écrit jamais le fichier choisi. Entre sa réponse et l'écritur
 
 Le cache du noyau est chaud et ces valeurs dépendent de la machine : elles servent à repérer une régression, pas à comparer des logiciels.
 
+**Interface, avant et après.** Médiane de 6 ouvertures à chaud, machine virtuelle à 4 cœurs, `sway` sans écran et rendu logiciel (`cairo` pour GTK, `software` pour Qt Quick). La mémoire est la somme des PSS de tous les processus de l'application, 1,5 s après l'affichage.
+
+| Mesure | 0.3.0, GTK 4 | 0.4.0, Qt Quick |
+| :--- | ---: | ---: |
+| Contenu affiché, 60 fichiers | 0,27 s | 0,20 s |
+| Contenu définitif, 100 000 fichiers | 1,56 s | 0,65 s |
+| Mémoire, 60 fichiers, aucune autre application Qt ni GTK | 44 Mio | 89 Mio |
+| Mémoire ajoutée à côté d'un autre outil Quickshell | non mesurée | 55 Mio |
+| Mémoire, 100 000 fichiers | 165 Mio | 172 Mio |
+| Sélecteur affiché, service déjà lancé | 0,04 s | 0,20 s |
+| Service du sélecteur sans demande | 41 Mio | 9 Mio |
+| Processeur au repos | 0 | 0 |
+
+L'interface Qt Quick occupe plus de mémoire tant qu'une fenêtre est ouverte, et le sélecteur démarre son interface à chaque demande : c'est le prix d'un service presque vide le reste du temps.
+
 ## Chaîne de publication
 
 ```mermaid
 flowchart LR
-    pr[Pull request] --> ci["CI<br>format, Clippy, tests, sélecteur"]
+    pr[Pull request] --> ci["CI<br>format, Clippy, tests"]
+    pr -. "si le code ou l'interface changent" .-> win["Fenêtre<br>QML, clavier, souris, sélecteur"]
     pr -. "si packaging/ change" .-> pkg
     pr -. "si les dépendances changent" .-> audit[cargo-deny]
     week[Chaque lundi] --> audit

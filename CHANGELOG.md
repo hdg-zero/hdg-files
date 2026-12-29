@@ -2,6 +2,22 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [SemVer](https://semver.org/lang/fr/).
 
+## [0.4.0] - 2026-12-29
+
+### Modifié
+
+- **Interface en Qt Quick avec Quickshell**, à la place de GTK 4 et libadwaita : même socle et même style que les autres outils hdg. Les fonctions, raccourcis, commandes, noms D-Bus, classes de fenêtres, préférences, signets et favoris sont inchangés.
+- L'interface tourne dans son propre processus. Si elle s'arrête par accident, elle est relancée avec tout son état, et les opérations en cours continuent.
+- Dépendances : `gtk4`, `libadwaita` et `adwaita-icon-theme` sont retirés, `gcc-libs` devient `libgcc` et `libstdc++`. `quickshell`, `qt6-base`, `qt6-declarative`, `qt6-svg`, `wayland`, `inter-font` et `ttf-jetbrains-mono-nerd` sont requis.
+- **`gvfs` est optionnel.** Sans lui, « Réseau » est masqué et les volumes ne se montent pas depuis hdg-files. Installez-le pour les clés USB, SFTP, WebDAV et FTP.
+- Un dossier de 100 000 fichiers s'affiche deux fois plus vite, et le service du sélecteur n'occupe qu'une dizaine de Mio sans demande.
+- Dans la grille, un nom trop long est coupé à la fin, et non plus au milieu.
+- Le thème « Système » garde les pictogrammes de hdg-files et suit le mode clair ou sombre du bureau.
+
+### Corrigé
+
+- Les fichiers du dossier précédent ne restent plus affichés quand le nouveau dossier s'ouvre mais tarde à donner son contenu, par exemple parce qu'il contient un montage injoignable.
+
 ## [0.3.0] - 2026-12-28
 
 ### Ajouté
@@ -51,6 +67,7 @@ Première version.
 - **Intégration** : service D-Bus `org.freedesktop.FileManager1`, activation par D-Bus, `--set-default`, analyse d'un dossier avec `hdg-disk`.
 - **Apparence** : thème « Verre noir » de hdg-hyprland avec ses sept accents, ou thème Adwaita du système ; disposition adaptée aux tuiles étroites.
 
+[0.4.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.4.0
 [0.3.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.3.0
 [0.2.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hdg-zero/hdg-files/releases/tag/v0.1.0
