@@ -38,7 +38,9 @@ export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software HDG_FILES_PORTAL_IDLE=3
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
 printf '%s\n' 'output HEADLESS-1 resolution 1100x760' 'default_border none' 'xwayland disable' \
     > "$work/sway.conf"
-sway --config "$work/sway.conf" > "$work/sway.log" 2>&1 &
+# Le paquet donne à sway une capacité que les conteneurs refusent ; une copie ne l'a pas.
+cp -- "$(command -v sway)" "$work/sway"
+"$work/sway" --config "$work/sway.conf" > "$work/sway.log" 2>&1 &
 sway_pid=$!
 for _ in {1..100}; do
     SWAYSOCK="$(find "$XDG_RUNTIME_DIR" -name 'sway-ipc.*' -print -quit)"
