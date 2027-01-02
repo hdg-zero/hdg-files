@@ -296,6 +296,12 @@ const HANDLERS: &[(&str, Handler)] = &[
             launch::hdg_disk(w, &path);
         }
     }),
+    ("hdg-share", |w, p| {
+        let paths: Vec<_> = p.selected_files().iter().filter_map(native_path).collect();
+        if !paths.is_empty() {
+            launch::hdg_share(w, &paths);
+        }
+    }),
     ("preview", |w, p| preview::toggle(w, p)),
     ("copy", |w, p| to_clipboard(w, p, false)),
     ("cut", |w, p| to_clipboard(w, p, true)),

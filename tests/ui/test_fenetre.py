@@ -506,3 +506,37 @@ def test_favoris_et_permissions(desk):
     desk.key("Escape", pause=0.4)
     desk.key("ctrl+z")
     until(lambda: (folder / "c.txt").stat().st_mode == before, what="permissions rétablies")
+
+
+def test_envoyer_avec_hdg_share(desk):
+    folder = fill(desk)
+    tools = desk.folder / "outils"
+    tools.mkdir()
+    desk.env["PATH"] = f"{tools}:{desk.env['PATH']}"
+    sent = desk.folder / "envoi"
+    desk.open(folder, title="essai")
+    # Programme absent : pas d'entrée, la lettre ne mène nulle part.
+    desk.key("ctrl+a", "Menu", pause=0.3)
+    desk.shot("menu-sans-hdg-share")
+    desk.key("e", "Escape", pause=0.3)
+    # Installé pendant que la fenêtre est ouverte, il apparaît au menu suivant.
+    program = tools / "hdg-share"
+    program.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{sent}.part'\nmv '{sent}.part' '{sent}'\nexit 1\n")
+    program.chmod(0o755)
+    desk.key("Menu", pause=0.3)
+    desk.shot("menu-hdg-share")
+    assert not sent.exists()
+    desk.key("e", "Return")
+    until(sent.exists, what="envoi de la sélection")
+    paths = [str(folder / name) for name in ("Dossier", "a.txt", "b.txt", "c.txt")]
+    assert sent.read_text().splitlines() == ["ui", *paths]
+    # Son refus est dit.
+    time.sleep(0.4)
+    desk.shot("refus-hdg-share")
+    sent.unlink()
+    # Un seul élément, au clic droit.
+    desk.click(900, 600)
+    desk.click(*tile(0), button=3)
+    desk.key("e", "Return")
+    until(sent.exists, what="envoi d'un dossier")
+    assert sent.read_text().splitlines() == ["ui", str(folder / "Dossier")]

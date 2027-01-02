@@ -177,6 +177,9 @@ fn selection(entries: &[Entry], location: &Location, searching: bool) -> Menu {
     }
     edit.push(("Déplacer vers…", "move-to"));
     edit.push(("Copier vers…", "copy-to"));
+    if local && launch::has_hdg_share() {
+        edit.push(("Envoyer avec hdg-share", "hdg-share"));
+    }
     section(&mut menu, &edit);
 
     let mut change = vec![("Renommer…", "rename")];

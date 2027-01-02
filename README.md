@@ -51,6 +51,7 @@ L'origine du fichier se vérifie avec `gh attestation verify <fichier> --repo hd
 | `gvfs-smb`, `gvfs-mtp`, `gvfs-gphoto2` | Partages Windows, téléphones, appareils photo |
 | `xdg-desktop-portal` | [Sélecteur de fichiers](#sélecteur-de-fichiers) des autres applications |
 | [`hdg-disk`](https://github.com/hdg-zero/hdg-disk) | « Analyser avec hdg-disk » dans le menu d'un dossier |
+| [`hdg-share`](https://github.com/hdg-zero/hdg-share) 0.2.0 ou plus | « Envoyer avec hdg-share » dans le menu des fichiers et des dossiers locaux, vers un téléphone |
 
 ### Sans pacman
 

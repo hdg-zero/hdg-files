@@ -2,6 +2,12 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [SemVer](https://semver.org/lang/fr/).
 
+## [0.6.0] - 2027-01-02
+
+### Ajouté
+
+- **« Envoyer avec hdg-share »** dans le menu contextuel des fichiers et des dossiers, quand [`hdg-share`](https://github.com/hdg-zero/hdg-share) 0.2.0 ou plus est installé. Toute la sélection est proposée dans sa fenêtre d'envoi, où il reste à choisir le téléphone. L'entrée est absente pour un emplacement distant et dans la corbeille.
+
 ## [0.5.0] - 2026-12-29
 
 ### Ajouté
