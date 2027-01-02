@@ -1,6 +1,7 @@
 //! Ouverture des fichiers avec les applications du système, et du terminal.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 
@@ -103,6 +104,41 @@ pub fn has_hdg_disk() -> bool {
 
 pub fn hdg_disk(window: &Rc<Window>, dir: &Path) {
     run(window, Command::new("hdg-disk-gui").arg(dir));
+}
+
+/// Envoi vers un téléphone par hdg-share, s'il est installé.
+pub fn has_hdg_share() -> bool {
+    glib::find_program_in_path("hdg-share").is_some()
+}
+
+/// Ouvre la fenêtre d'envoi de hdg-share avec ces éléments : le choix du téléphone s'y fait.
+pub fn hdg_share(window: &Rc<Window>, paths: &[PathBuf]) {
+    let argv: Vec<&OsStr> = ["hdg-share", "ui"]
+        .map(OsStr::new)
+        .into_iter()
+        .chain(paths.iter().map(AsRef::as_ref))
+        .collect();
+    let process = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        Ok(process) => process,
+        Err(error) => {
+            window.toast(&format!("hdg-share ne démarre pas : {}", error.message()));
+            return;
+        }
+    };
+    let window = Rc::downgrade(window);
+    glib::spawn_future_local(async move {
+        // hdg-share refuse une liste trop longue et sort aussitôt, sans ouvrir de fenêtre.
+        let ended = process.wait_future().await;
+        if ended.is_ok()
+            && process.has_exited()
+            && process.exit_status() != 0
+            && let Some(window) = window.upgrade()
+        {
+            window.toast(
+                "hdg-share ne s'est pas ouvert. Pour une longue sélection, envoyez plutôt son dossier.",
+            );
+        }
+    });
 }
 
 fn run(window: &Rc<Window>, command: &mut Command) {
